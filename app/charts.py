@@ -8,6 +8,13 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+# Enables mouse-wheel zoom directly on the chart instead of scrolling the page
+PLOTLY_CONFIG: dict[str, Any] = {
+    "scrollZoom": True,
+    "displaylogo": False,
+    "modeBarButtonsToRemove": ["lasso2d", "select2d"],
+}
+
 
 def build_price_chart(
     df: pd.DataFrame,
@@ -246,11 +253,12 @@ def build_price_chart(
         )
 
     fig.update_layout(
-        title=f"{ticker} — {title_suffix}",
+        title=dict(text=f"{ticker} — {title_suffix}", y=0.98, x=0.01, xanchor="left"),
         xaxis_rangeslider_visible=False,
+        dragmode="zoom",
         height=640,
-        margin=dict(l=40, r=20, t=48, b=30),
-        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0),
+        margin=dict(l=40, r=20, t=84, b=30),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         template="plotly_dark",
     )
     fig.update_yaxes(title_text="Price", row=1, col=1)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import quote
 
 import streamlit as st
 
@@ -30,6 +31,14 @@ def format_market_cap(val: Any) -> str:
     if v >= 1e6:
         return f"{v / 1e6:.0f}M"
     return f"{v:,.0f}"
+
+
+def yahoo_finance_url(ticker: str) -> str:
+    return f"https://finance.yahoo.com/quote/{quote(str(ticker), safe='')}"
+
+
+def render_yahoo_finance_button(ticker: str, label: str = "🔗 Yahoo Finance") -> None:
+    st.link_button(label, yahoo_finance_url(ticker))
 
 
 def render_notebook_download_button(

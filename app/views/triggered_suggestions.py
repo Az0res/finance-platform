@@ -10,6 +10,7 @@ from app.ui_components import (
     rank_label,
     render_ai_research_panel,
     render_notebook_download_button,
+    render_yahoo_finance_button,
 )
 from platform_core.config import AppConfig
 from platform_core.engine import run_daily_scan
@@ -130,12 +131,14 @@ def render(cfg: AppConfig) -> None:
                         f"Max Hold: `{plan.get('max_holding_trading_days')}d`"
                     )
 
-                a1, a2, _ = st.columns([1.3, 1.5, 3])
+                a1, a2, a3, _ = st.columns([1.3, 1.4, 1.5, 2.2])
                 if a1.button("🔍 Inspect Signal", key=f"inspect_{sig['signal_id']}"):
                     st.session_state["selected_signal_id"] = sig["signal_id"]
                     st.session_state["navigate_to"] = "signal_detail"
                     st.rerun()
                 with a2:
+                    render_yahoo_finance_button(sig["ticker"])
+                with a3:
                     render_notebook_download_button(
                         ticker=sig["ticker"],
                         signal=sig,

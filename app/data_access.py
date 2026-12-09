@@ -99,6 +99,68 @@ def load_ticker_meta(cfg: AppConfig) -> pd.DataFrame:
     return pd.read_parquet(cfg.paths.meta_parquet)
 
 
+def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
+    """Fast DuckDB summary table of all tickers with latest price, 1d %, RVOL, and company info."""
+    if not cfg.paths.meta_parquet.is_file():
+        return pd.DataFrame()
+    if not cfg.paths.daily_parquet.is_file():
+        return load_ticker_meta(cfg)
+
+    sql = f"""
+    WITH ranked AS (
+        SELECT
+            ticker,
+            date::DATE AS date,
+            close,
+            volume,
+            dollar_volume,
+            ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY date DESC) AS rn
+        FROM read_parquet('{cfg.paths.daily_parquet}')
+    ),
+    latest AS (
+        SELECT
+            ticker,
+            MAX(CASE WHEN rn = 1 THEN date END) AS latest_date,
+            MAX(CASE WHEN rn = 1 THEN close END) AS latest_close,
+            MAX(CASE WHEN rn = 2 THEN close END) AS prev_close,
+            MAX(CASE WHEN rn = 1 THEN volume END) AS latest_volume,
+            AVG(CASE WHEN rn BETWEEN 2 AND 21 THEN volume END) AS avg_vol_20d,
+            MEDIAN(CASE WHEN rn <= 20 THEN dollar_volume END) AS median_dollar_vol_20d
+        FROM ranked
+        WHERE rn <= 21
+        GROUP BY ticker
+    )
+    SELECT
+        m.ticker,
+        COALESCE(m.name, m.short_name, m.ticker) AS name,
+        m.market,
+        m.exchange,
+        m.currency,
+        m.market_cap_tier,
+        m.market_cap,
+        m.float_shares,
+        m.short_percent_of_float,
+        m.sector,
+        m.industry,
+        l.latest_date,
+        l.latest_close,
+        CASE
+            WHEN l.prev_close > 0 THEN ROUND(((l.latest_close / l.prev_close) - 1.0) * 100.0, 2)
+            ELSE NULL
+        END AS change_1d_pct,
+        CASE
+            WHEN l.avg_vol_20d > 0 THEN ROUND(l.latest_volume / l.avg_vol_20d, 2)
+            ELSE NULL
+        END AS rvol,
+        l.median_dollar_vol_20d
+    FROM read_parquet('{cfg.paths.meta_parquet}') m
+    LEFT JOIN latest l ON m.ticker = l.ticker
+    ORDER BY m.ticker
+    """
+    with duckdb.connect(":memory:") as conn:
+        return conn.execute(sql).df()
+
+
 def load_ticker_daily_indicators(cfg: AppConfig, ticker: str) -> pd.DataFrame:
     if not cfg.paths.daily_parquet.is_file():
         return pd.DataFrame()

@@ -1,76 +1,60 @@
-"""Page 4: Ticker Explorer (All ~9,110 US/EU tickers with Derek Banas charts & AI Research)."""
+"""Page 4: Ticker Explorer — Table-first directory with optional deep-dive detail view."""
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
-from app.charts import build_price_chart
+from app.charts import PLOTLY_CONFIG, build_price_chart
 from app.data_access import (
     load_ticker_daily_indicators,
     load_ticker_intraday_5m,
-    load_ticker_meta,
+    load_ticker_table,
     load_triggered_signals,
 )
 from app.ui_components import (
     format_market_cap,
     render_ai_research_panel,
     render_notebook_download_button,
+    render_yahoo_finance_button,
+    yahoo_finance_url,
 )
 from platform_core.config import AppConfig
 
 
-def render(cfg: AppConfig) -> None:
-    st.title("Ticker Explorer")
-    meta_df = load_ticker_meta(cfg)
-    if meta_df.empty:
-        st.warning("No curated ticker metadata found. Run `python -m platform_core.ingest` first.")
-        return
-
-    c_mkt, c_tier, c_tk = st.columns([1.2, 1.2, 2.6])
-    markets = sorted(meta_df["market"].dropna().unique().tolist())
-    sel_markets = c_mkt.multiselect("Market", markets, default=markets)
-    tiers = sorted(meta_df["market_cap_tier"].dropna().unique().tolist())
-    sel_tiers = c_tier.multiselect("Cap Tier", tiers, default=tiers)
-
-    sub = meta_df[
-        meta_df["market"].isin(sel_markets)
-        & meta_df["market_cap_tier"].isin(sel_tiers)
-    ]
-    if sub.empty:
-        st.info("No tickers match the current filters.")
-        return
-
-    labels = {
-        r["ticker"]: f"{r['ticker']} — {r.get('name') or r['ticker']} ({r.get('market', '')}, {r.get('market_cap_tier', '')})"
-        for _, r in sub.iterrows()
-    }
-    ticker = c_tk.selectbox(
-        "Select Ticker",
-        options=sub["ticker"].tolist(),
-        format_func=lambda t: labels.get(t, t),
-    )
-
-    m = sub[sub["ticker"] == ticker].iloc[0].to_dict()
+def _render_ticker_detail(cfg: AppConfig, row: dict) -> None:
+    ticker = str(row["ticker"])
     ind = load_ticker_daily_indicators(cfg, ticker)
+
+    st.divider()
+    h1, h2, h3 = st.columns([3, 1.3, 1.4])
+    h1.subheader(f"{ticker} — {row.get('name') or ticker}")
+    with h2:
+        render_yahoo_finance_button(ticker, label="🔗 Yahoo Finance")
+    with h3:
+        render_notebook_download_button(ticker=ticker, signal=None, key=f"te_nb_{ticker}")
 
     # Company & Meme metrics strip
     k1, k2, k3, k4, k5 = st.columns(5)
-    latest_px = float(ind["close"].iloc[-1]) if not ind.empty else None
-    k1.metric("Latest Close", f"{latest_px:.2f} {m.get('currency') or ''}".strip() if latest_px else "n/a")
-    k2.metric("Market Cap", format_market_cap(m.get("market_cap")), str(m.get("market_cap_tier") or ""))
-    k3.metric("Float Shares", format_market_cap(m.get("float_shares")))
-    sp = m.get("short_percent_of_float")
+    latest_px = float(ind["close"].iloc[-1]) if not ind.empty else row.get("latest_close")
+    k1.metric(
+        "Latest Close",
+        f"{float(latest_px):.2f} {row.get('currency') or ''}".strip() if pd.notna(latest_px) else "n/a",
+        f"{float(row['change_1d_pct']):+.2f}%" if pd.notna(row.get("change_1d_pct")) else None,
+    )
+    k2.metric("Market Cap", format_market_cap(row.get("market_cap")), str(row.get("market_cap_tier") or ""))
+    k3.metric("Float Shares", format_market_cap(row.get("float_shares")))
+    sp = row.get("short_percent_of_float")
     k4.metric("Short % Float", f"{float(sp):.1%}" if pd.notna(sp) else "n/a")
-    rvol = float(ind["rvol"].iloc[-1]) if not ind.empty and pd.notna(ind["rvol"].iloc[-1]) else None
-    k5.metric("Latest RVOL", f"{rvol:.2f}x" if rvol is not None else "n/a")
+    rvol = float(ind["rvol"].iloc[-1]) if not ind.empty and pd.notna(ind["rvol"].iloc[-1]) else row.get("rvol")
+    k5.metric("Latest RVOL", f"{float(rvol):.2f}x" if pd.notna(rvol) else "n/a")
 
     # Chart overlays
     t1, t2, t3, t4, t5 = st.columns([1, 1, 1, 1, 1.5])
-    show_bb = t1.checkbox("Bollinger Bands", value=True, key="te_bb")
-    show_ichi = t2.checkbox("Ichimoku Cloud", value=True, key="te_ichi")
-    show_ema = t3.checkbox("EMA 10", value=True, key="te_ema")
-    show_chikou = t4.checkbox("Chikou (visual)", value=False, key="te_chikou")
-    lookback = t5.slider("Daily bars", 60, 260, 140, 20, key="te_lb")
+    show_bb = t1.checkbox("Bollinger Bands", value=True, key=f"te_bb_{ticker}")
+    show_ichi = t2.checkbox("Ichimoku Cloud", value=True, key=f"te_ichi_{ticker}")
+    show_ema = t3.checkbox("EMA 10", value=True, key=f"te_ema_{ticker}")
+    show_chikou = t4.checkbox("Chikou (visual)", value=False, key=f"te_chikou_{ticker}")
+    lookback = t5.slider("Daily bars", 60, 260, 140, 20, key=f"te_lb_{ticker}")
 
     tab_daily, tab_5m = st.tabs(["Daily Bars", "5-Minute Intraday"])
     with tab_daily:
@@ -83,7 +67,7 @@ def render(cfg: AppConfig) -> None:
             show_chikou=show_chikou,
             title_suffix="Daily",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
     with tab_5m:
         bars_5m = load_ticker_intraday_5m(cfg, ticker)
         if bars_5m.empty:
@@ -97,15 +81,11 @@ def render(cfg: AppConfig) -> None:
                 show_emas=False,
                 title_suffix="5-Minute Intraday",
             )
-            st.plotly_chart(fig_5m, use_container_width=True)
-
-    # Actions
-    render_notebook_download_button(ticker=ticker, signal=None, key=f"te_nb_{ticker}")
+            st.plotly_chart(fig_5m, use_container_width=True, config=PLOTLY_CONFIG)
 
     st.subheader(f"Ad-Hoc AI Research & Sentiment — {ticker}")
     render_ai_research_panel(ticker=ticker, cfg=cfg, signal_id=None, key_prefix="te")
 
-    # Past signals for this ticker
     all_sigs = load_triggered_signals(cfg, status=None)
     if not all_sigs.empty:
         t_sigs = all_sigs[all_sigs["ticker"] == ticker]
@@ -116,3 +96,119 @@ def render(cfg: AppConfig) -> None:
                 use_container_width=True,
                 hide_index=True,
             )
+
+
+def render(cfg: AppConfig) -> None:
+    st.title("Ticker Explorer")
+    st.caption(
+        "Browse and filter all tracked tickers. Select a row (or pick a ticker below) "
+        "to open its interactive chart, AI research, and Yahoo Finance link."
+    )
+
+    df = load_ticker_table(cfg)
+    if df.empty:
+        st.warning("No curated ticker data found. Run `python -m platform_core.ingest` first.")
+        return
+
+    # Filter bar
+    f1, f2, f3 = st.columns([2, 1.5, 1.5])
+    query = f1.text_input("Search ticker or name", placeholder="e.g. MEME, RR.L, Nano...").strip().lower()
+    markets = sorted(df["market"].dropna().unique().tolist())
+    sel_markets = f2.multiselect("Market", markets, default=markets)
+    tiers = sorted(df["market_cap_tier"].dropna().unique().tolist())
+    sel_tiers = f3.multiselect("Cap Tier", tiers, default=tiers)
+
+    sub = df[df["market"].isin(sel_markets) & df["market_cap_tier"].isin(sel_tiers)].copy()
+    if query:
+        mask = (
+            sub["ticker"].str.lower().str.contains(query, na=False)
+            | sub["name"].str.lower().str.contains(query, na=False)
+        )
+        sub = sub[mask]
+
+    if sub.empty:
+        st.info("No tickers match the current filters.")
+        return
+
+    sub = sub.reset_index(drop=True)
+    sub["market_cap_fmt"] = sub["market_cap"].map(format_market_cap)
+    sub["short_pct_display"] = sub["short_percent_of_float"].map(
+        lambda v: round(float(v) * 100.0, 1) if pd.notna(v) else None
+    )
+    sub["yahoo_url"] = sub["ticker"].map(yahoo_finance_url)
+
+    display_cols = [
+        "ticker",
+        "name",
+        "market",
+        "market_cap_tier",
+        "market_cap_fmt",
+        "latest_close",
+        "currency",
+        "change_1d_pct",
+        "rvol",
+        "short_pct_display",
+        "sector",
+        "yahoo_url",
+    ]
+
+    st.markdown(f"**Showing {len(sub)} ticker(s)** — click any row to inspect details")
+    event = st.dataframe(
+        sub[display_cols],
+        use_container_width=True,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        column_config={
+            "ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "name": st.column_config.TextColumn("Company Name"),
+            "market": st.column_config.TextColumn("Market", width="small"),
+            "market_cap_tier": st.column_config.TextColumn("Cap Tier", width="small"),
+            "market_cap_fmt": st.column_config.TextColumn("Market Cap", width="small"),
+            "latest_close": st.column_config.NumberColumn("Close", format="%.2f"),
+            "currency": st.column_config.TextColumn("CCY", width="small"),
+            "change_1d_pct": st.column_config.NumberColumn("1d %", format="%+.2f%%"),
+            "rvol": st.column_config.NumberColumn("RVOL", format="%.2fx"),
+            "short_pct_display": st.column_config.NumberColumn("Short %", format="%.1f%%"),
+            "sector": st.column_config.TextColumn("Sector"),
+            "yahoo_url": st.column_config.LinkColumn("Yahoo Finance", display_text="Open ↗"),
+        },
+    )
+
+    # Determine selected ticker either from row click OR quick action bar
+    selected_ticker: str | None = None
+    sel_rows = event.selection.rows if event and hasattr(event, "selection") else []
+    if sel_rows:
+        selected_ticker = str(sub.iloc[sel_rows[0]]["ticker"])
+        st.session_state["explorer_detail_ticker"] = selected_ticker
+
+    # Compact action bar for explicit detail inspect + Yahoo Finance link
+    bar1, bar2, bar3, bar4 = st.columns([2.2, 1.3, 1.4, 1.4])
+    tickers_list = sub["ticker"].tolist()
+    current_pick = st.session_state.get("explorer_detail_ticker")
+    pick_idx = tickers_list.index(current_pick) if current_pick in tickers_list else 0
+    picked = bar1.selectbox(
+        "Selected ticker",
+        options=tickers_list,
+        index=pick_idx,
+        label_visibility="collapsed",
+        format_func=lambda t: f"{t} — {sub.loc[sub['ticker']==t, 'name'].iloc[0]}",
+    )
+    if bar2.button("🔍 Inspect Details", type="primary"):
+        st.session_state["explorer_detail_ticker"] = picked
+        st.session_state["explorer_show_detail"] = True
+    with bar3:
+        render_yahoo_finance_button(picked, label="🔗 Yahoo Finance")
+    if st.session_state.get("explorer_show_detail") or sel_rows:
+        if bar4.button("✖ Hide Details"):
+            st.session_state["explorer_show_detail"] = False
+            st.session_state.pop("explorer_detail_ticker", None)
+            st.rerun()
+
+    # Show deep-dive panel ONLY when a row was clicked or "Inspect Details" was pressed
+    active_ticker = selected_ticker or (
+        st.session_state.get("explorer_detail_ticker") if st.session_state.get("explorer_show_detail") else None
+    )
+    if active_ticker and active_ticker in set(sub["ticker"]):
+        row = sub[sub["ticker"] == active_ticker].iloc[0].to_dict()
+        _render_ticker_detail(cfg, row)

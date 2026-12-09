@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from app.charts import build_price_chart
+from app.charts import PLOTLY_CONFIG, build_price_chart
 from app.data_access import (
     load_after_action_reports,
     load_sentiment_history,
@@ -17,6 +17,7 @@ from app.ui_components import (
     rank_label,
     render_ai_research_panel,
     render_notebook_download_button,
+    render_yahoo_finance_button,
 )
 from platform_core.config import AppConfig
 
@@ -88,7 +89,7 @@ def render(cfg: AppConfig) -> None:
             after_action=aa_row,
             title_suffix="Daily",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
 
     with tab_5m:
         bars_5m = load_ticker_intraday_5m(cfg, ticker)
@@ -103,7 +104,7 @@ def render(cfg: AppConfig) -> None:
                 show_emas=False,
                 title_suffix="5-Minute Intraday",
             )
-            st.plotly_chart(fig_5m, use_container_width=True)
+            st.plotly_chart(fig_5m, use_container_width=True, config=PLOTLY_CONFIG)
 
     # Explanations & Exit Plan
     col_l, col_r = st.columns(2)
@@ -140,9 +141,13 @@ def render(cfg: AppConfig) -> None:
                     f"**Hold:** `{float(aa_row['holding_hours']) / 24.0:.1f}d`"
                 )
 
-    # Actions: Notebook + AI Research
+    # Actions: Yahoo Finance + Notebook + AI Research
     st.divider()
-    render_notebook_download_button(ticker=ticker, signal=sig, key=f"sd_nb_{sel_id}")
+    act1, act2, _ = st.columns([1.4, 1.5, 3])
+    with act1:
+        render_yahoo_finance_button(ticker)
+    with act2:
+        render_notebook_download_button(ticker=ticker, signal=sig, key=f"sd_nb_{sel_id}")
     st.subheader(f"Ad-Hoc AI Research & Sentiment — {ticker}")
     render_ai_research_panel(ticker=ticker, cfg=cfg, signal_id=sel_id, key_prefix="sd")
 
