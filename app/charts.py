@@ -253,12 +253,12 @@ def build_price_chart(
         )
 
     fig.update_layout(
-        title=dict(text=f"{ticker} — {title_suffix}", y=0.98, x=0.01, xanchor="left"),
+        title=dict(text=f"{ticker} — {title_suffix}", y=0.97, x=0.01, xanchor="left"),
         xaxis_rangeslider_visible=False,
         dragmode="zoom",
-        height=640,
-        margin=dict(l=40, r=20, t=84, b=30),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        height=660,
+        margin=dict(l=40, r=20, t=56, b=95),
+        legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0),
         template="plotly_dark",
     )
     fig.update_yaxes(title_text="Price", row=1, col=1)
