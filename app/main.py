@@ -1,6 +1,13 @@
 """Streamlit entry point for finance-platform."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
 import streamlit as st
 
 from app.data_access import load_active_setups, load_triggered_signals
