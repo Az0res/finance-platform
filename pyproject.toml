@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "finance-platform"
+version = "0.1.0"
+description = "Local meme/momentum stock analysis platform, two-stage signal engine, and Streamlit Web UI."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb>=1.1.0",
+    "numpy>=1.26.0",
+    "pandas>=2.2.0",
+    "pyarrow>=17.0.0",
+    "pyyaml>=6.0",
+    "yfinance>=0.2.50",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+ui = [
+    "streamlit>=1.40.0",
+    "plotly>=5.24.0",
+    "nbformat>=5.10.0",
+    "apscheduler>=3.10.4",
+]
+research = [
+    "google-genai>=1.0.0",
+    "requests>=2.32.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["platform_core*", "research*", "app*", "worker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

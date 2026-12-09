@@ -1,0 +1,54 @@
+# Default configuration for finance-platform
+
+universe:
+  # Markets to include in scanning (matches tickers/<List>.csv stems)
+  markets: ["US", "Euronext", "London", "Xetra"]
+  # Target micro, small, and mid-cap stocks (exclude mega/large caps)
+  max_market_cap: 10_000_000_000   # 10B (local/USD market cap)
+  include_missing_market_cap: true
+  # Basic tradability & data-quality floor
+  min_price: 1.0
+  min_median_dollar_volume_20d: 250_000
+  min_history_days: 60
+  max_stale_days: 10
+
+  # Tier boundaries (for display & meme scoring)
+  cap_tiers:
+    micro_max: 300_000_000         # < 300M
+    small_max: 2_000_000_000       # 300M - 2B
+    mid_max: 10_000_000_000        # 2B - 10B
+
+indicators:
+  bollinger:
+    window: 20
+    num_std: 2.0
+    bandwidth_rank_window: 60
+  ichimoku:
+    tenkan: 9
+    kijun: 26
+    senkou_b: 52
+    displacement: 26
+  volume:
+    rvol_window: 20
+  atr_window: 14
+  sharpe_window: 60
+
+strategies:
+  enabled:
+    - squeeze_accumulation_breakout
+    - post_surge_pullback
+
+exits:
+  trailing_stop_atr_mult: 2.0
+  scale_out_target_pct: 0.15
+  scale_out_fraction: 0.50
+  post_scale_trailing_atr_mult: 1.25
+  momentum_fail_indicator: "kijun"
+  max_holding_trading_days: 7
+
+schedule:
+  timezone: "Europe/Berlin"
+  daily_batch_cron: "30 7 * * 2-6"
+  intraday_poll_minutes: 15
+  market_hours_start: "08:00"
+  market_hours_end: "22:15"

@@ -1,0 +1,30 @@
+# Environments & secrets
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+
+# Local data & generated analytics artifacts
+sample_data/
+analytics_local/
+*.duckdb
+*.duckdb.wal
+*.parquet
+
+# Python & tooling caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+.ipynb_checkpoints/
