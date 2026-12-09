@@ -6,22 +6,42 @@ Local, single-user Python analytics engine and Dockerized Web UI for detecting *
 
 - **Collector (untouched):** runs on the Raspberry Pi and writes raw daily CSVs, 5m intraday Parquet files, and weekly company info to `/mnt/NAS/finance`.
 - **Curated Store (`platform_core/ingest.py`):** reads raw data read-only and incrementally writes normalized Parquet files (including London `GBp -> GBP` conversion) and DuckDB tables into `/mnt/NAS/finance/analytics`.
-- **Technical Toolkit (`platform_core/indicators.py`):** anchored in Derek Banas's `Python4Finance` — Bollinger Bands, Ichimoku Cloud, Moving Averages, RVOL, ATR, daily/cumulative returns, and rolling Sharpe.
-- **Two-Stage Signal Engine (Phase 2):** internal **Latent Setups** → actionable **Triggered Signals** (breakout / pullback) → automatic hypothetical exit modelling & After-Action Reports.
-- **Web UI & Worker (Phases 3–5):** Dockerized Streamlit UI + 15-min background trigger poller on the Raspberry Pi, with downloadable pre-filled `.ipynb` notebooks for Desktop JupyterLab and an ad-hoc pluggable AI research/sentiment button.
+- **Technical Toolkit (`platform_core/indicators.py` & `app/charts.py`):** anchored in Derek Banas's `Python4Finance` — Bollinger Bands, lookahead-free Ichimoku Cloud, Moving Averages, RVOL, ATR, daily/cumulative returns, rolling Sharpe, and interactive Plotly candlestick charts.
+- **Two-Stage Signal Engine (`platform_core/engine.py`, `platform_core/strategies/`):**
+  - Stage 1: micro-, small-, and mid-cap US + EU universe filter (`platform_core/universe.py`)
+  - Stage 2: internal **Latent Setups** (`setup_candidates`, hidden from main page)
+  - Stage 3: actionable **Triggered Signals** (`squeeze_accumulation_breakout`, `post_surge_pullback`) ranked `strong` / `medium` / `low`
+  - Stage 4–5: automatic hypothetical exit simulator (`platform_core/exits.py`) → **After-Action Reports** (`platform_core/backfill.py`)
+- **Live 15-Min Poller & Worker (`platform_core/live_poll.py`, `worker/scheduler.py`):** polls Yahoo 5m bars every 15 min during EU/US market hours **only** for active Stage 2 setups.
+- **Ad-hoc AI Ticker Research (`research/`):** gathers Reddit mentions, Yahoo Finance news, Google Trends/web buzz, and optional US options snapshot; synthesizes structured sentiment via a pluggable LLM (`gemini` default, `openai`, `anthropic`, `ollama`, or zero-cost local `heuristic` fallback) and saves every run to history.
+- **Desktop Jupyter Drill-Down (`platform_core/notebook_gen.py`):** one-click downloadable pre-filled `.ipynb` notebooks from any ticker or signal (keeps Jupyter off the 4 GB Pi).
 
-## Local Development (Small Sample Subset)
+## Local Prototype Quick Start (Small Sample Subset)
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
-
-# Generate a small local sample dataset matching the real collector layout
+# 1. Generate synthetic sample data matching the Pi collector layout
 .venv/bin/python scripts/make_sample_data.py
 
-# Run incremental ingest + universe summary
+# 2. Run incremental ingest + historical backfill + daily scan
 .venv/bin/python -m platform_core.ingest
+.venv/bin/python -m platform_core.backfill --lookback-days 200
+.venv/bin/python -m platform_core.engine
 
-# Run tests
-.venv/bin/pytest
+# 3. Launch the local Streamlit Web UI (http://localhost:8501)
+.venv/bin/streamlit run app/main.py
 ```
+
+Run tests:
+```bash
+.venv/bin/pytest -v
+```
+
+## Raspberry Pi Deployment (Docker Compose)
+
+1. Clone this repository on the Raspberry Pi and copy `.env.example` → `.env` (optional: add `GEMINI_API_KEY` or another `LLM_PROVIDER`).
+2. Create `/mnt/NAS/finance/analytics` once on the NAS.
+3. Run:
+   ```bash
+   docker compose up -d --build
+   ```
+4. Open `http://<pi-hostname>:8501` on your local network.

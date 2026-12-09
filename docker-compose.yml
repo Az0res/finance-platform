@@ -1,0 +1,41 @@
+services:
+  webui:
+    build: .
+    container_name: finance-platform-webui
+    # Matches Pi user `azo` (UID/GID 1000) so 0600 collector CSVs on the NAS are readable without modifying the collector.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    env_file:
+      - .env
+    environment:
+      FINANCE_RAW_DIR: /data/raw
+      FINANCE_LISTS_DIR: /data/tickers
+      FINANCE_ANALYTICS_DIR: /data/analytics
+      FINANCE_CONFIG: /app/config/default.yaml
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    volumes:
+      - ${HOST_RAW_DIR:-/mnt/NAS/finance}:/data/raw:ro
+      - ${HOST_LISTS_DIR:-/home/azo/finance/tickers}:/data/tickers:ro
+      - ${HOST_ANALYTICS_DIR:-/mnt/NAS/finance/analytics}:/data/analytics:rw
+    mem_limit: 1200m
+
+  worker:
+    build: .
+    container_name: finance-platform-worker
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    command: ["python", "-m", "worker.scheduler"]
+    env_file:
+      - .env
+    environment:
+      FINANCE_RAW_DIR: /data/raw
+      FINANCE_LISTS_DIR: /data/tickers
+      FINANCE_ANALYTICS_DIR: /data/analytics
+      FINANCE_CONFIG: /app/config/default.yaml
+    volumes:
+      - ${HOST_RAW_DIR:-/mnt/NAS/finance}:/data/raw:ro
+      - ${HOST_LISTS_DIR:-/home/azo/finance/tickers}:/data/tickers:ro
+      - ${HOST_ANALYTICS_DIR:-/mnt/NAS/finance/analytics}:/data/analytics:rw
+    mem_limit: 1500m
