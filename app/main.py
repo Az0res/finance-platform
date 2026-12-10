@@ -16,6 +16,7 @@ from app.views import (
     sentiment_history,
     setup_monitor,
     signal_detail,
+    strategy_guide,
     ticker_explorer,
     triggered_suggestions,
 )
@@ -50,6 +51,7 @@ pages = [
     st.Page(lambda: after_action_reports.render(cfg), title="After-Action Reports", icon="📊", url_path="after-action"),
     st.Page(lambda: ticker_explorer.render(cfg), title="Ticker Explorer", icon="🧭", url_path="explorer"),
     st.Page(lambda: sentiment_history.render(cfg), title="Sentiment History", icon="🤖", url_path="sentiment"),
+    st.Page(lambda: strategy_guide.render(cfg), title="Strategy Guide", icon="📚", url_path="guide"),
 ]
 if show_debug:
     pages.append(
