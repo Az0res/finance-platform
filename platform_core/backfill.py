@@ -50,15 +50,8 @@ def run_historical_backfill(
 
     meta_map = eligible.set_index("ticker").to_dict("index")
     tickers = eligible["ticker"].tolist()
-    placeholders = ", ".join(f"'{t}'" for t in tickers)
-
-    bars_all = duckdb.connect(":memory:").execute(
-        f"""
-        SELECT * FROM read_parquet('{cfg.paths.daily_parquet}')
-        WHERE ticker IN ({placeholders})
-        ORDER BY ticker, date
-        """
-    ).df()
+    batch_size = max(50, int(cfg.ingest.get("scan_batch_size", 400)))
+    daily_glob = cfg.paths.daily_parquet_glob
 
     closed_reports = 0
     open_signals = 0
@@ -69,161 +62,176 @@ def run_historical_backfill(
             conn.execute("DELETE FROM after_action_reports WHERE is_historical_prefill = TRUE")
             conn.execute("DELETE FROM triggered_signals WHERE trigger_source = 'historical_prefill'")
 
-        for ticker, grp in bars_all.groupby("ticker", sort=False):
-            t_df = grp.sort_values("date").reset_index(drop=True)
-            if len(t_df) < 65:
-                continue
-            ind = compute_all_indicators(t_df, cfg.indicators)
-            meta = meta_map.get(ticker, {})
-            start_i = max(60, len(ind) - lookback_days)
+        mem = duckdb.connect(":memory:")
+        try:
+            for start in range(0, len(tickers), batch_size):
+                batch_tickers = tickers[start : start + batch_size]
+                placeholders = ", ".join(f"'{t}'" for t in batch_tickers)
+                bars_batch = mem.execute(
+                    f"""
+                    SELECT * FROM read_parquet('{daily_glob}')
+                    WHERE ticker IN ({placeholders})
+                    ORDER BY ticker, date
+                    """
+                ).df()
 
-            for strat in strategies:
-                active_setup: SetupCandidate | None = None
-                cooldown_until: datetime | None = None
-
-                for i in range(start_i, len(ind)):
-                    bar = ind.iloc[i]
-                    bar_dt = _to_datetime(bar["date"])
-
-                    if cooldown_until is not None and bar_dt <= cooldown_until:
+                for ticker, grp in bars_batch.groupby("ticker", sort=False):
+                    t_df = grp.sort_values("date").reset_index(drop=True)
+                    if len(t_df) < 65:
                         continue
+                    ind = compute_all_indicators(t_df, cfg.indicators)
+                    meta = meta_map.get(ticker, {})
+                    start_i = max(60, len(ind) - lookback_days)
 
-                    window_df = ind.iloc[: i + 1]
+                    for strat in strategies:
+                        active_setup: SetupCandidate | None = None
+                        cooldown_until: datetime | None = None
 
-                    if active_setup is not None:
-                        if bar_dt > active_setup.expires_at or strat.is_invalidated(active_setup, bar):
-                            active_setup = None
-                        else:
-                            trig = strat.check_trigger(active_setup, window_df, meta)
-                            if trig is not None:
-                                rank_info = score_and_rank(bar, meta, trig.metrics)
-                                signal_id = make_signal_id(ticker, strat.strategy_id, trig.triggered_at)
-                                exit_plan = build_exit_plan(
-                                    trig.entry_price,
-                                    bar.get("atr_14"),
-                                    cfg.exits,
-                                )
+                        for i in range(start_i, len(ind)):
+                            bar = ind.iloc[i]
+                            bar_dt = _to_datetime(bar["date"])
 
-                                future_bars = ind.iloc[i + 1 :]
-                                outcome = simulate_exit_over_bars(
-                                    entry_price=trig.entry_price,
-                                    entry_atr=bar.get("atr_14"),
-                                    entry_at=trig.triggered_at,
-                                    future_bars=future_bars,
-                                    exit_cfg=cfg.exits,
-                                )
-
-                                sig_status = "closed" if outcome is not None else "open"
-                                conn.execute(
-                                    """
-                                    INSERT OR REPLACE INTO setup_candidates (
-                                        setup_id, ticker, strategy_id, strategy_version, detected_at,
-                                        expires_at, status, setup_metrics_json, setup_rationale
-                                    ) VALUES (?, ?, ?, ?, ?, ?, 'triggered', ?, ?)
-                                    """,
-                                    [
-                                        active_setup.setup_id,
-                                        ticker,
-                                        strat.strategy_id,
-                                        strat.version,
-                                        active_setup.detected_at,
-                                        active_setup.expires_at,
-                                        json.dumps(active_setup.metrics),
-                                        active_setup.rationale,
-                                    ],
-                                )
-                                conn.execute(
-                                    """
-                                    INSERT OR REPLACE INTO triggered_signals (
-                                        signal_id, setup_id, ticker, strategy_id, strategy_version,
-                                        triggered_at, trigger_type, trigger_source, rank, score,
-                                        entry_price, setup_rationale, trigger_rationale,
-                                        rank_rationale, exit_plan_json, status
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'historical_prefill', ?, ?, ?, ?, ?, ?, ?, ?)
-                                    """,
-                                    [
-                                        signal_id,
-                                        active_setup.setup_id,
-                                        ticker,
-                                        strat.strategy_id,
-                                        strat.version,
-                                        trig.triggered_at,
-                                        trig.trigger_type,
-                                        rank_info.rank,
-                                        rank_info.score,
-                                        trig.entry_price,
-                                        active_setup.rationale,
-                                        trig.rationale,
-                                        rank_info.rationale,
-                                        json.dumps(exit_plan),
-                                        sig_status,
-                                    ],
-                                )
-
-                                if outcome is not None:
-                                    conn.execute(
-                                        """
-                                        INSERT OR REPLACE INTO after_action_reports (
-                                            signal_id, ticker, strategy_id, strategy_version, rank,
-                                            setup_at, triggered_at, trigger_type, entry_price,
-                                            exit_at, exit_price, exit_reason, return_pct,
-                                            holding_hours, mfe_pct, mae_pct, is_historical_prefill
-                                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
-                                        """,
-                                        [
-                                            signal_id,
-                                            ticker,
-                                            strat.strategy_id,
-                                            strat.version,
-                                            rank_info.rank,
-                                            active_setup.detected_at,
-                                            trig.triggered_at,
-                                            trig.trigger_type,
-                                            trig.entry_price,
-                                            outcome.exit_at,
-                                            outcome.exit_price,
-                                            outcome.exit_reason,
-                                            outcome.return_pct,
-                                            outcome.holding_hours,
-                                            outcome.mfe_pct,
-                                            outcome.mae_pct,
-                                        ],
-                                    )
-                                    closed_reports += 1
-                                    cooldown_until = outcome.exit_at
-                                else:
-                                    open_signals += 1
-                                    cooldown_until = _to_datetime(ind.iloc[-1]["date"])
-
-                                active_setup = None
+                            if cooldown_until is not None and bar_dt <= cooldown_until:
                                 continue
 
-                    if active_setup is None:
-                        cand = strat.detect_setup(ticker, window_df, meta)
-                        if cand is not None:
-                            active_setup = cand
+                            window_df = ind.iloc[: i + 1]
 
-                # Persist any setup still active at the end of history
-                if active_setup is not None and _to_datetime(ind.iloc[-1]["date"]) <= active_setup.expires_at:
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO setup_candidates (
-                            setup_id, ticker, strategy_id, strategy_version, detected_at,
-                            expires_at, status, setup_metrics_json, setup_rationale
-                        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
-                        """,
-                        [
-                            active_setup.setup_id,
-                            ticker,
-                            strat.strategy_id,
-                            strat.version,
-                            active_setup.detected_at,
-                            active_setup.expires_at,
-                            json.dumps(active_setup.metrics),
-                            active_setup.rationale,
-                        ],
-                    )
-                    active_setups_count += 1
+                            if active_setup is not None:
+                                if bar_dt > active_setup.expires_at or strat.is_invalidated(active_setup, bar):
+                                    active_setup = None
+                                else:
+                                    trig = strat.check_trigger(active_setup, window_df, meta)
+                                    if trig is not None:
+                                        rank_info = score_and_rank(bar, meta, trig.metrics)
+                                        signal_id = make_signal_id(ticker, strat.strategy_id, trig.triggered_at)
+                                        exit_plan = build_exit_plan(
+                                            trig.entry_price,
+                                            bar.get("atr_14"),
+                                            cfg.exits,
+                                        )
+
+                                        future_bars = ind.iloc[i + 1 :]
+                                        outcome = simulate_exit_over_bars(
+                                            entry_price=trig.entry_price,
+                                            entry_atr=bar.get("atr_14"),
+                                            entry_at=trig.triggered_at,
+                                            future_bars=future_bars,
+                                            exit_cfg=cfg.exits,
+                                        )
+
+                                        sig_status = "closed" if outcome is not None else "open"
+                                        conn.execute(
+                                            """
+                                            INSERT OR REPLACE INTO setup_candidates (
+                                                setup_id, ticker, strategy_id, strategy_version, detected_at,
+                                                expires_at, status, setup_metrics_json, setup_rationale
+                                            ) VALUES (?, ?, ?, ?, ?, ?, 'triggered', ?, ?)
+                                            """,
+                                            [
+                                                active_setup.setup_id,
+                                                ticker,
+                                                strat.strategy_id,
+                                                strat.version,
+                                                active_setup.detected_at,
+                                                active_setup.expires_at,
+                                                json.dumps(active_setup.metrics),
+                                                active_setup.rationale,
+                                            ],
+                                        )
+                                        conn.execute(
+                                            """
+                                            INSERT OR REPLACE INTO triggered_signals (
+                                                signal_id, setup_id, ticker, strategy_id, strategy_version,
+                                                triggered_at, trigger_type, trigger_source, rank, score,
+                                                entry_price, setup_rationale, trigger_rationale,
+                                                rank_rationale, exit_plan_json, status
+                                            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'historical_prefill', ?, ?, ?, ?, ?, ?, ?, ?)
+                                            """,
+                                            [
+                                                signal_id,
+                                                active_setup.setup_id,
+                                                ticker,
+                                                strat.strategy_id,
+                                                strat.version,
+                                                trig.triggered_at,
+                                                trig.trigger_type,
+                                                rank_info.rank,
+                                                rank_info.score,
+                                                trig.entry_price,
+                                                active_setup.rationale,
+                                                trig.rationale,
+                                                rank_info.rationale,
+                                                json.dumps(exit_plan),
+                                                sig_status,
+                                            ],
+                                        )
+
+                                        if outcome is not None:
+                                            conn.execute(
+                                                """
+                                                INSERT OR REPLACE INTO after_action_reports (
+                                                    signal_id, ticker, strategy_id, strategy_version, rank,
+                                                    setup_at, triggered_at, trigger_type, entry_price,
+                                                    exit_at, exit_price, exit_reason, return_pct,
+                                                    holding_hours, mfe_pct, mae_pct, is_historical_prefill
+                                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
+                                                """,
+                                                [
+                                                    signal_id,
+                                                    ticker,
+                                                    strat.strategy_id,
+                                                    strat.version,
+                                                    rank_info.rank,
+                                                    active_setup.detected_at,
+                                                    trig.triggered_at,
+                                                    trig.trigger_type,
+                                                    trig.entry_price,
+                                                    outcome.exit_at,
+                                                    outcome.exit_price,
+                                                    outcome.exit_reason,
+                                                    outcome.return_pct,
+                                                    outcome.holding_hours,
+                                                    outcome.mfe_pct,
+                                                    outcome.mae_pct,
+                                                ],
+                                            )
+                                            closed_reports += 1
+                                            cooldown_until = outcome.exit_at
+                                        else:
+                                            open_signals += 1
+                                            cooldown_until = _to_datetime(ind.iloc[-1]["date"])
+
+                                        active_setup = None
+                                        continue
+
+                            if active_setup is None:
+                                cand = strat.detect_setup(ticker, window_df, meta)
+                                if cand is not None:
+                                    active_setup = cand
+
+                        # Persist any setup still active at the end of history
+                        if active_setup is not None and _to_datetime(ind.iloc[-1]["date"]) <= active_setup.expires_at:
+                            conn.execute(
+                                """
+                                INSERT OR REPLACE INTO setup_candidates (
+                                    setup_id, ticker, strategy_id, strategy_version, detected_at,
+                                    expires_at, status, setup_metrics_json, setup_rationale
+                                ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                                """,
+                                [
+                                    active_setup.setup_id,
+                                    ticker,
+                                    strat.strategy_id,
+                                    strat.version,
+                                    active_setup.detected_at,
+                                    active_setup.expires_at,
+                                    json.dumps(active_setup.metrics),
+                                    active_setup.rationale,
+                                ],
+                            )
+                            active_setups_count += 1
+        finally:
+            mem.close()
 
     stats = BackfillStats(len(tickers), closed_reports, open_signals, active_setups_count)
     log.info("Historical backfill complete: %s", stats)

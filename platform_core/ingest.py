@@ -1,4 +1,4 @@
-"""Incremental ingestion from raw collector files into curated Parquet + DuckDB.
+"""Low-RAM incremental ingestion from raw collector files into market-partitioned Parquet + DuckDB.
 
 Reads raw collector outputs READ-ONLY:
   - <raw_dir>/data/<TICKER>.csv
@@ -6,26 +6,31 @@ Reads raw collector outputs READ-ONLY:
   - <lists_dir>/*.csv
 
 Writes normalized curated Parquet files into <analytics_dir>/curated/:
-  - daily_bars.parquet  (London GBp normalized to GBP, plus dollar_volume)
-  - ticker_meta.parquet (universe list + company info + market_cap_tier)
+  - daily_bars/<market>.parquet  (London GBp normalized to GBP, rolling lookback window)
+  - ticker_meta.parquet          (universe list + company info + market_cap_tier)
 
-Incremental design: tracks each CSV's mtime in DuckDB `ingest_state`, so daily
-runs on a 4 GB Raspberry Pi only parse newly updated ticker files.
+Designed for a 4 GB Raspberry Pi handling 9,110+ tickers:
+  - Tracks per-ticker CSV mtime in DuckDB `ingest_state` so daily runs only parse changed files.
+  - Streams existing unchanged rows + updated CSV batches through `pyarrow.parquet.ParquetWriter`
+    per market shard, keeping peak RAM bounded (~100-200 MB even on a full rebuild).
 """
 from __future__ import annotations
 
 import argparse
 import logging
 import os
+import re
 import tempfile
+from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from platform_core.config import AppConfig, load_config
@@ -63,14 +68,36 @@ DAILY_COLUMNS = [
     "dollar_volume",
 ]
 
+DAILY_SCHEMA = pa.schema(
+    [
+        ("date", pa.timestamp("ns")),
+        ("ticker", pa.string()),
+        ("market", pa.string()),
+        ("currency", pa.string()),
+        ("open", pa.float64()),
+        ("high", pa.float64()),
+        ("low", pa.float64()),
+        ("close", pa.float64()),
+        ("adj_close", pa.float64()),
+        ("volume", pa.float64()),
+        ("dollar_volume", pa.float64()),
+    ]
+)
+
 
 @dataclass(frozen=True)
 class IngestStats:
     scanned_files: int
     updated_tickers: int
     removed_tickers: int
+    shards_written: int
     total_tickers: int
     total_rows: int
+
+
+def _safe_shard_name(market: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", (market or "").strip())
+    return cleaned or "other"
 
 
 def _atomic_write_parquet(df: pd.DataFrame, target: Path) -> None:
@@ -165,7 +192,6 @@ def build_ticker_meta(cfg: AppConfig) -> pd.DataFrame:
         info = info[keep_cols].drop_duplicates(subset=["ticker"], keep="last")
         meta = meta.merge(info, on="ticker", how="outer")
 
-    # Normalize column names to snake_case
     rename_map = {
         "InfoDate": "info_date",
         "quoteType": "quote_type",
@@ -201,17 +227,13 @@ def build_ticker_meta(cfg: AppConfig) -> pd.DataFrame:
     if "market" not in meta.columns:
         meta["market"] = ""
 
-    raw_currencies = [
-        _infer_currency(t, c) for t, c in zip(meta["ticker"], meta["currency"])
-    ]
+    raw_currencies = [_infer_currency(t, c) for t, c in zip(meta["ticker"], meta["currency"])]
     meta["raw_currency"] = raw_currencies
     meta["currency"] = ["GBP" if c == "GBp" else c for c in raw_currencies]
     meta["price_divisor"] = [100.0 if c == "GBp" else 1.0 for c in raw_currencies]
 
     cap_tiers = cfg.universe.get("cap_tiers", {})
-    meta["market_cap_tier"] = [
-        _classify_cap_tier(mc, cap_tiers) for mc in meta["market_cap"]
-    ]
+    meta["market_cap_tier"] = [_classify_cap_tier(mc, cap_tiers) for mc in meta["market_cap"]]
     return meta.sort_values("ticker").reset_index(drop=True)
 
 
@@ -221,6 +243,7 @@ def _read_single_daily_csv(
     market: str,
     currency: str,
     price_divisor: float,
+    cutoff_ts: pd.Timestamp | None,
 ) -> pd.DataFrame:
     df = pd.read_csv(
         csv_path,
@@ -231,11 +254,19 @@ def _read_single_daily_csv(
     if df.empty or "Date" not in df.columns:
         return pd.DataFrame(columns=DAILY_COLUMNS)
 
+    dates = pd.to_datetime(df["Date"], errors="coerce")
+    if cutoff_ts is not None:
+        mask = dates >= cutoff_ts
+        df = df.loc[mask]
+        dates = dates.loc[mask]
+        if df.empty:
+            return pd.DataFrame(columns=DAILY_COLUMNS)
+
     out = pd.DataFrame()
-    out["date"] = pd.to_datetime(df["Date"], errors="coerce")
-    out["ticker"] = ticker
-    out["market"] = market
-    out["currency"] = currency
+    out["date"] = dates.astype("datetime64[ns]")
+    out["ticker"] = str(ticker)
+    out["market"] = str(market)
+    out["currency"] = str(currency)
 
     for src, dst in [
         ("Open", "open"),
@@ -244,27 +275,119 @@ def _read_single_daily_csv(
         ("Close", "close"),
         ("Adj Close", "adj_close"),
     ]:
-        vals = pd.to_numeric(df.get(src), errors="coerce")
+        vals = pd.to_numeric(df.get(src), errors="coerce").astype("float64")
         out[dst] = vals / price_divisor if price_divisor != 1.0 else vals
 
-    out["volume"] = pd.to_numeric(df.get("Volume"), errors="coerce").fillna(0.0)
-    out["dollar_volume"] = out["close"] * out["volume"]
+    out["volume"] = pd.to_numeric(df.get("Volume"), errors="coerce").fillna(0.0).astype("float64")
+    out["dollar_volume"] = (out["close"] * out["volume"]).astype("float64")
     out = out.dropna(subset=["date", "close"]).sort_values("date").drop_duplicates(subset=["date"], keep="last")
     return out[DAILY_COLUMNS]
+
+
+def _rewrite_market_shard(
+    shard_path: Path,
+    changed_tickers: list[str],
+    removed_tickers: set[str],
+    all_csvs: dict[str, Path],
+    meta_lookup: dict[str, dict],
+    current_mtimes: dict[str, float],
+    cutoff_ts: pd.Timestamp | None,
+    batch_size: int,
+    full_rebuild: bool,
+    now_utc: datetime,
+) -> tuple[list[tuple], int]:
+    """Stream unchanged rows + updated CSV batches into a market shard atomically."""
+    shard_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=shard_path.parent, prefix=f".{shard_path.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+
+    replace_set = set(changed_tickers) | removed_tickers
+    state_updates: list[tuple] = []
+    rows_written = 0
+
+    try:
+        with pq.ParquetWriter(tmp_path, DAILY_SCHEMA, compression="snappy") as writer:
+            # 1. Stream unchanged rows from existing shard in bounded batches (low RAM)
+            if not full_rebuild and shard_path.is_file():
+                pf = pq.ParquetFile(shard_path)
+                exclude_arr = pa.array(sorted(replace_set), type=pa.string()) if replace_set else None
+                for batch in pf.iter_batches(batch_size=65_536):
+                    tbl = pa.Table.from_batches([batch], schema=DAILY_SCHEMA)
+                    if exclude_arr is not None:
+                        keep_mask = pc.invert(pc.is_in(tbl["ticker"], value_set=exclude_arr))
+                        tbl = tbl.filter(keep_mask)
+                    if cutoff_ts is not None and tbl.num_rows > 0:
+                        cutoff_scalar = pa.scalar(cutoff_ts.to_pydatetime(), type=pa.timestamp("ns"))
+                        date_mask = pc.greater_equal(tbl["date"], cutoff_scalar)
+                        tbl = tbl.filter(date_mask)
+                    if tbl.num_rows > 0:
+                        writer.write_table(tbl)
+                        rows_written += tbl.num_rows
+
+            # 2. Stream changed/new CSVs in small chunks
+            for start in range(0, len(changed_tickers), batch_size):
+                chunk = changed_tickers[start : start + batch_size]
+                frames: list[pd.DataFrame] = []
+                for ticker in chunk:
+                    info = meta_lookup.get(ticker)
+                    if info is not None:
+                        market = str(info["market"] or "")
+                        currency = str(info["currency"] or "USD")
+                        divisor = float(info["price_divisor"] or 1.0)
+                    else:
+                        raw_ccy = _infer_currency(ticker, None)
+                        market = ""
+                        currency = "GBP" if raw_ccy == "GBp" else raw_ccy
+                        divisor = 100.0 if raw_ccy == "GBp" else 1.0
+
+                    df = _read_single_daily_csv(
+                        all_csvs[ticker], ticker, market, currency, divisor, cutoff_ts=cutoff_ts
+                    )
+                    if not df.empty:
+                        frames.append(df)
+                        last_dt = df["date"].iloc[-1].date()
+                    else:
+                        last_dt = None
+                    state_updates.append((ticker, current_mtimes[ticker], last_dt, len(df), now_utc))
+
+                if frames:
+                    chunk_df = pd.concat(frames, ignore_index=True)
+                    tbl = pa.Table.from_pandas(chunk_df, schema=DAILY_SCHEMA, preserve_index=False)
+                    writer.write_table(tbl)
+                    rows_written += tbl.num_rows
+
+        if rows_written > 0:
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, shard_path)
+        else:
+            tmp_path.unlink(missing_ok=True)
+            shard_path.unlink(missing_ok=True)
+        return state_updates, rows_written
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def run_incremental_ingest(
     cfg: AppConfig,
     full_rebuild: bool = False,
     tickers_filter: Iterable[str] | None = None,
+    lookback_years: int | None = None,
 ) -> IngestStats:
-    """Incrementally sync raw daily CSVs and metadata into curated Parquet + DuckDB."""
+    """Incrementally sync raw daily CSVs into market-partitioned curated Parquet + DuckDB."""
     raw_data_dir = cfg.paths.raw_data_dir
     if not raw_data_dir.is_dir():
         raise FileNotFoundError(f"Raw data directory not found: {raw_data_dir}")
 
-    cfg.paths.curated_dir.mkdir(parents=True, exist_ok=True)
+    cfg.paths.daily_dir.mkdir(parents=True, exist_ok=True)
     init_db(cfg.paths.duckdb_path)
+
+    # Clean up legacy monolithic daily_bars.parquet if migrating from an older build
+    legacy_mono = cfg.paths.curated_dir / "daily_bars.parquet"
+    if legacy_mono.is_file():
+        legacy_mono.unlink()
+        full_rebuild = True
 
     meta_df = build_ticker_meta(cfg)
     _atomic_write_parquet(meta_df, cfg.paths.meta_parquet)
@@ -280,8 +403,20 @@ def run_incremental_ingest(
         wanted = set(tickers_filter)
         all_csvs = {t: p for t, p in all_csvs.items() if t in wanted}
 
+    lb_years = int(cfg.ingest.get("lookback_years", 3)) if lookback_years is None else int(lookback_years)
+    cutoff_ts: pd.Timestamp | None = (
+        pd.Timestamp(date.today() - timedelta(days=int(lb_years * 365.25))) if lb_years > 0 else None
+    )
+    batch_size = max(50, int(cfg.ingest.get("csv_batch_size", 300)))
+
+    has_existing = cfg.paths.has_daily_data()
+    if full_rebuild:
+        for old_shard in cfg.paths.daily_dir.glob("*.parquet"):
+            old_shard.unlink()
+        has_existing = False
+
     with connect_db(cfg.paths.duckdb_path) as conn:
-        if full_rebuild or not cfg.paths.daily_parquet.is_file():
+        if full_rebuild or not has_existing:
             stored_state: dict[str, float] = {}
         else:
             rows = conn.execute("SELECT ticker, last_mtime FROM ingest_state").fetchall()
@@ -297,98 +432,109 @@ def run_incremental_ingest(
 
         removed_tickers = sorted(set(stored_state) - set(all_csvs)) if tickers_filter is None else []
 
-        if not changed_tickers and not removed_tickers and cfg.paths.daily_parquet.is_file():
-            existing_rows = int(
-                conn.execute(
-                    f"SELECT COUNT(*) FROM read_parquet('{cfg.paths.daily_parquet}')"
-                ).fetchone()[0]
+        if not changed_tickers and not removed_tickers and cfg.paths.has_daily_data():
+            row_count, tk_count = conn.execute(
+                f"SELECT COUNT(*), COUNT(DISTINCT ticker) FROM read_parquet('{cfg.paths.daily_parquet_glob}')"
+            ).fetchone()
+            log.info(
+                "Incremental ingest: 0 changed files (%d tickers, %d rows up to date)",
+                int(tk_count),
+                int(row_count),
             )
-            log.info("Incremental ingest: 0 changed files (%d tickers, %d rows up to date)", len(all_csvs), existing_rows)
             return IngestStats(
                 scanned_files=len(all_csvs),
                 updated_tickers=0,
                 removed_tickers=0,
-                total_tickers=len(all_csvs),
-                total_rows=existing_rows,
+                shards_written=0,
+                total_tickers=int(tk_count),
+                total_rows=int(row_count),
             )
 
-        new_frames: list[pd.DataFrame] = []
-        state_updates: list[tuple] = []
-        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-
+        # Group changed tickers by market shard
+        changed_by_shard: dict[str, list[str]] = defaultdict(list)
         for ticker in changed_tickers:
-            info = meta_lookup.get(ticker)
-            if info is not None:
-                market = str(info["market"] or "")
-                currency = str(info["currency"] or "USD")
-                divisor = float(info["price_divisor"] or 1.0)
-            else:
-                raw_ccy = _infer_currency(ticker, None)
-                market = ""
-                currency = "GBP" if raw_ccy == "GBp" else raw_ccy
-                divisor = 100.0 if raw_ccy == "GBp" else 1.0
+            mkt = str((meta_lookup.get(ticker) or {}).get("market") or "")
+            changed_by_shard[_safe_shard_name(mkt)].append(ticker)
 
-            df = _read_single_daily_csv(all_csvs[ticker], ticker, market, currency, divisor)
-            if not df.empty:
-                new_frames.append(df)
-                last_dt = df["date"].iloc[-1].date()
-            else:
-                last_dt = None
-            state_updates.append((ticker, current_mtimes[ticker], last_dt, len(df), now_utc))
+        affected_shards = set(changed_by_shard.keys())
+        removed_set = set(removed_tickers)
+        if removed_set:
+            # Removed tickers could reside in any existing shard
+            for p in cfg.paths.daily_dir.glob("*.parquet"):
+                affected_shards.add(p.stem)
 
-        updated_df = pd.concat(new_frames, ignore_index=True) if new_frames else pd.DataFrame(columns=DAILY_COLUMNS)
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        all_state_updates: list[tuple] = []
+        shards_written = 0
 
-        if not full_rebuild and cfg.paths.daily_parquet.is_file():
-            replace_set = set(changed_tickers) | set(removed_tickers)
-            existing_df = pd.read_parquet(cfg.paths.daily_parquet)
-            kept_df = existing_df[~existing_df["ticker"].isin(replace_set)]
-            combined = pd.concat([kept_df, updated_df], ignore_index=True)
-        else:
-            combined = updated_df
-
-        if not combined.empty:
-            combined = combined.sort_values(["ticker", "date"]).reset_index(drop=True)
-        _atomic_write_parquet(combined, cfg.paths.daily_parquet)
+        for shard_name in sorted(affected_shards):
+            shard_path = cfg.paths.daily_dir / f"{shard_name}.parquet"
+            updates, _ = _rewrite_market_shard(
+                shard_path=shard_path,
+                changed_tickers=changed_by_shard.get(shard_name, []),
+                removed_tickers=removed_set,
+                all_csvs=all_csvs,
+                meta_lookup=meta_lookup,
+                current_mtimes=current_mtimes,
+                cutoff_ts=cutoff_ts,
+                batch_size=batch_size,
+                full_rebuild=full_rebuild,
+                now_utc=now_utc,
+            )
+            all_state_updates.extend(updates)
+            shards_written += 1
 
         if full_rebuild:
             conn.execute("DELETE FROM ingest_state")
         if removed_tickers:
             conn.executemany("DELETE FROM ingest_state WHERE ticker = ?", [(t,) for t in removed_tickers])
-        if state_updates:
+        if all_state_updates:
             conn.executemany(
                 """
                 INSERT OR REPLACE INTO ingest_state (ticker, last_mtime, last_date, row_count, updated_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                state_updates,
+                all_state_updates,
             )
 
-    total_tickers = int(combined["ticker"].nunique()) if not combined.empty else 0
-    log.info(
-        "Ingest complete: scanned=%d updated=%d removed=%d total_tickers=%d total_rows=%d",
-        len(all_csvs),
-        len(changed_tickers),
-        len(removed_tickers),
-        total_tickers,
-        len(combined),
-    )
-    return IngestStats(
+        if cfg.paths.has_daily_data():
+            total_rows, total_tickers = conn.execute(
+                f"SELECT COUNT(*), COUNT(DISTINCT ticker) FROM read_parquet('{cfg.paths.daily_parquet_glob}')"
+            ).fetchone()
+        else:
+            total_rows, total_tickers = 0, 0
+
+    stats = IngestStats(
         scanned_files=len(all_csvs),
         updated_tickers=len(changed_tickers),
         removed_tickers=len(removed_tickers),
-        total_tickers=total_tickers,
-        total_rows=len(combined),
+        shards_written=shards_written,
+        total_tickers=int(total_tickers),
+        total_rows=int(total_rows),
     )
+    log.info("Ingest complete: %s", stats)
+    return stats
 
 
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    p = argparse.ArgumentParser(description="Incremental raw-to-curated Parquet/DuckDB ingest.")
-    p.add_argument("--full", action="store_true", help="Rebuild curated Parquet from scratch.")
+    p = argparse.ArgumentParser(description="Low-RAM market-partitioned Parquet/DuckDB ingest.")
+    p.add_argument("--full", action="store_true", help="Rebuild all curated market shards from scratch.")
     p.add_argument("--tickers", nargs="+", help="Only ingest these tickers.")
+    p.add_argument(
+        "--lookback-years",
+        type=int,
+        default=None,
+        help="Rolling years to keep in curated Parquet (0 = full history; default from config).",
+    )
     args = p.parse_args(argv)
     cfg = load_config()
-    stats = run_incremental_ingest(cfg, full_rebuild=args.full, tickers_filter=args.tickers)
+    stats = run_incremental_ingest(
+        cfg,
+        full_rebuild=args.full,
+        tickers_filter=args.tickers,
+        lookback_years=args.lookback_years,
+    )
     print(stats)
 
 

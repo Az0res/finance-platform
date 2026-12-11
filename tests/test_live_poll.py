@@ -35,7 +35,7 @@ def test_intraday_poll_promotes_arming_setup_on_live_breakout(tmp_path: Path) ->
     assert "SQUE" in active
     assert "SQUE" not in triggered_before
 
-    daily = pd.read_parquet(cfg.paths.daily_parquet)
+    daily = pd.read_parquet(cfg.paths.daily_dir)
     sque_last = float(daily[daily["ticker"] == "SQUE"]["high"].tail(20).max())
 
     def mock_fetcher(tickers: list[str]) -> dict:

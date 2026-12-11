@@ -1,0 +1,15 @@
+[Unit]
+Description=finance-platform Scheduled Analytics & 15-Min Trigger Poller
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=azo
+WorkingDirectory=/home/azo/finance-platform
+ExecStart=/home/azo/finance-platform/.venv/bin/python -m worker.scheduler
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

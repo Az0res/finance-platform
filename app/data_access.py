@@ -103,7 +103,7 @@ def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
     """Fast DuckDB summary table of all tickers with latest price, 1d %, RVOL, and company info."""
     if not cfg.paths.meta_parquet.is_file():
         return pd.DataFrame()
-    if not cfg.paths.daily_parquet.is_file():
+    if not cfg.paths.has_daily_data():
         return load_ticker_meta(cfg)
 
     sql = f"""
@@ -115,7 +115,7 @@ def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
             volume,
             dollar_volume,
             ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY date DESC) AS rn
-        FROM read_parquet('{cfg.paths.daily_parquet}')
+        FROM read_parquet('{cfg.paths.daily_parquet_glob}')
     ),
     latest AS (
         SELECT
@@ -162,11 +162,11 @@ def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
 
 
 def load_ticker_daily_indicators(cfg: AppConfig, ticker: str) -> pd.DataFrame:
-    if not cfg.paths.daily_parquet.is_file():
+    if not cfg.paths.has_daily_data():
         return pd.DataFrame()
     with duckdb.connect(":memory:") as conn:
         df = conn.execute(
-            f"SELECT * FROM read_parquet('{cfg.paths.daily_parquet}') WHERE ticker = ? ORDER BY date",
+            f"SELECT * FROM read_parquet('{cfg.paths.daily_parquet_glob}') WHERE ticker = ? ORDER BY date",
             [ticker],
         ).df()
     if df.empty:

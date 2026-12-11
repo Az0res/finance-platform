@@ -155,7 +155,7 @@ def run_intraday_poll(
         mem = duckdb.connect(":memory:")
         bars_all = mem.execute(
             f"""
-            SELECT * FROM read_parquet('{cfg.paths.daily_parquet}')
+            SELECT * FROM read_parquet('{cfg.paths.daily_parquet_glob}')
             WHERE ticker IN ({placeholders})
             ORDER BY ticker, date
             """

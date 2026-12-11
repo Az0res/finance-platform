@@ -114,16 +114,9 @@ def run_daily_scan(cfg: AppConfig, as_of_date: date | None = None) -> ScanStats:
 
         meta_map = eligible.set_index("ticker").to_dict("index")
         tickers = eligible["ticker"].tolist()
-        placeholders = ", ".join(f"'{t}'" for t in tickers)
         date_clause = f"AND date::DATE <= DATE '{as_of_date.isoformat()}'" if as_of_date else ""
-
-        bars_all = duckdb.connect(":memory:").execute(
-            f"""
-            SELECT * FROM read_parquet('{cfg.paths.daily_parquet}')
-            WHERE ticker IN ({placeholders}) {date_clause}
-            ORDER BY ticker, date
-            """
-        ).df()
+        batch_size = max(50, int(cfg.ingest.get("scan_batch_size", 400)))
+        daily_glob = cfg.paths.daily_parquet_glob
 
         new_setups = 0
         new_triggers = 0
@@ -137,100 +130,115 @@ def run_daily_scan(cfg: AppConfig, as_of_date: date | None = None) -> ScanStats:
                 ).fetchall()
             }
 
-            for ticker, grp in bars_all.groupby("ticker", sort=False):
-                t_df = grp.sort_values("date").reset_index(drop=True)
-                if len(t_df) < 60:
-                    continue
-                ind = compute_all_indicators(t_df, cfg.indicators)
-                last = ind.iloc[-1]
-                bar_dt = _to_datetime(last["date"])
-                meta = meta_map.get(ticker, {})
+            mem = duckdb.connect(":memory:")
+            try:
+                for start in range(0, len(tickers), batch_size):
+                    batch_tickers = tickers[start : start + batch_size]
+                    placeholders = ", ".join(f"'{t}'" for t in batch_tickers)
+                    bars_batch = mem.execute(
+                        f"""
+                        SELECT * FROM read_parquet('{daily_glob}')
+                        WHERE ticker IN ({placeholders}) {date_clause}
+                        ORDER BY ticker, date
+                        """
+                    ).df()
 
-                for strat in strategies:
-                    key = (ticker, strat.strategy_id)
-                    setup = active_setups.get(key)
+                    for ticker, grp in bars_batch.groupby("ticker", sort=False):
+                        t_df = grp.sort_values("date").reset_index(drop=True)
+                        if len(t_df) < 60:
+                            continue
+                        ind = compute_all_indicators(t_df, cfg.indicators)
+                        last = ind.iloc[-1]
+                        bar_dt = _to_datetime(last["date"])
+                        meta = meta_map.get(ticker, {})
 
-                    # Bootstrap: if no active setup was stored yet, look back up to 3 prior bars
-                    # so a first-ever scan doesn't miss a setup that armed yesterday and triggered today.
-                    if setup is None and key not in open_pairs:
-                        for lookback in range(1, min(4, len(ind) - 60)):
-                            prior_slice = ind.iloc[:-lookback]
-                            boot = strat.detect_setup(ticker, prior_slice, meta)
-                            if boot is not None and bar_dt <= boot.expires_at:
-                                setup = boot
-                                _save_setup(conn, setup, status="active")
-                                active_setups[key] = setup
-                                new_setups += 1
-                                break
+                        for strat in strategies:
+                            key = (ticker, strat.strategy_id)
+                            setup = active_setups.get(key)
 
-                    # Stage 3: check active setup for invalidation / expiry / trigger
-                    if setup is not None:
-                        if bar_dt > setup.expires_at:
-                            conn.execute(
-                                "UPDATE setup_candidates SET status = 'expired' WHERE setup_id = ?",
-                                [setup.setup_id],
-                            )
-                            active_setups.pop(key, None)
-                            setup = None
-                        elif strat.is_invalidated(setup, last):
-                            conn.execute(
-                                "UPDATE setup_candidates SET status = 'invalidated' WHERE setup_id = ?",
-                                [setup.setup_id],
-                            )
-                            active_setups.pop(key, None)
-                            setup = None
-                        elif key not in open_pairs:
-                            trig = strat.check_trigger(setup, ind, meta)
-                            if trig is not None:
-                                rank_info = score_and_rank(last, meta, trig.metrics)
-                                signal_id = make_signal_id(ticker, strat.strategy_id, trig.triggered_at)
-                                exit_plan = build_exit_plan(
-                                    trig.entry_price,
-                                    last.get("atr_14"),
-                                    cfg.exits,
-                                )
-                                conn.execute(
-                                    """
-                                    INSERT OR REPLACE INTO triggered_signals (
-                                        signal_id, setup_id, ticker, strategy_id, strategy_version,
-                                        triggered_at, trigger_type, trigger_source, rank, score,
-                                        entry_price, setup_rationale, trigger_rationale,
-                                        rank_rationale, exit_plan_json, status
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'daily', ?, ?, ?, ?, ?, ?, ?, 'open')
-                                    """,
-                                    [
-                                        signal_id,
-                                        setup.setup_id,
-                                        ticker,
-                                        strat.strategy_id,
-                                        strat.version,
-                                        trig.triggered_at,
-                                        trig.trigger_type,
-                                        rank_info.rank,
-                                        rank_info.score,
-                                        trig.entry_price,
-                                        setup.rationale,
-                                        trig.rationale,
-                                        rank_info.rationale,
-                                        json.dumps(exit_plan),
-                                    ],
-                                )
-                                conn.execute(
-                                    "UPDATE setup_candidates SET status = 'triggered' WHERE setup_id = ?",
-                                    [setup.setup_id],
-                                )
-                                active_setups.pop(key, None)
-                                open_pairs.add(key)
-                                new_triggers += 1
-                                continue
+                            # Bootstrap: if no active setup was stored yet, look back up to 3 prior bars
+                            # so a first-ever scan doesn't miss a setup that armed yesterday and triggered today.
+                            if setup is None and key not in open_pairs:
+                                for lookback in range(1, min(4, len(ind) - 60)):
+                                    prior_slice = ind.iloc[:-lookback]
+                                    boot = strat.detect_setup(ticker, prior_slice, meta)
+                                    if boot is not None and bar_dt <= boot.expires_at:
+                                        setup = boot
+                                        _save_setup(conn, setup, status="active")
+                                        active_setups[key] = setup
+                                        new_setups += 1
+                                        break
 
-                    # Stage 2: detect new latent setup on today's bar if none is active
-                    if setup is None and key not in open_pairs:
-                        candidate = strat.detect_setup(ticker, ind, meta)
-                        if candidate is not None:
-                            _save_setup(conn, candidate, status="active")
-                            active_setups[key] = candidate
-                            new_setups += 1
+                            # Stage 3: check active setup for invalidation / expiry / trigger
+                            if setup is not None:
+                                if bar_dt > setup.expires_at:
+                                    conn.execute(
+                                        "UPDATE setup_candidates SET status = 'expired' WHERE setup_id = ?",
+                                        [setup.setup_id],
+                                    )
+                                    active_setups.pop(key, None)
+                                    setup = None
+                                elif strat.is_invalidated(setup, last):
+                                    conn.execute(
+                                        "UPDATE setup_candidates SET status = 'invalidated' WHERE setup_id = ?",
+                                        [setup.setup_id],
+                                    )
+                                    active_setups.pop(key, None)
+                                    setup = None
+                                elif key not in open_pairs:
+                                    trig = strat.check_trigger(setup, ind, meta)
+                                    if trig is not None:
+                                        rank_info = score_and_rank(last, meta, trig.metrics)
+                                        signal_id = make_signal_id(ticker, strat.strategy_id, trig.triggered_at)
+                                        exit_plan = build_exit_plan(
+                                            trig.entry_price,
+                                            last.get("atr_14"),
+                                            cfg.exits,
+                                        )
+                                        conn.execute(
+                                            """
+                                            INSERT OR REPLACE INTO triggered_signals (
+                                                signal_id, setup_id, ticker, strategy_id, strategy_version,
+                                                triggered_at, trigger_type, trigger_source, rank, score,
+                                                entry_price, setup_rationale, trigger_rationale,
+                                                rank_rationale, exit_plan_json, status
+                                            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'daily', ?, ?, ?, ?, ?, ?, ?, 'open')
+                                            """,
+                                            [
+                                                signal_id,
+                                                setup.setup_id,
+                                                ticker,
+                                                strat.strategy_id,
+                                                strat.version,
+                                                trig.triggered_at,
+                                                trig.trigger_type,
+                                                rank_info.rank,
+                                                rank_info.score,
+                                                trig.entry_price,
+                                                setup.rationale,
+                                                trig.rationale,
+                                                rank_info.rationale,
+                                                json.dumps(exit_plan),
+                                            ],
+                                        )
+                                        conn.execute(
+                                            "UPDATE setup_candidates SET status = 'triggered' WHERE setup_id = ?",
+                                            [setup.setup_id],
+                                        )
+                                        active_setups.pop(key, None)
+                                        open_pairs.add(key)
+                                        new_triggers += 1
+                                        continue
+
+                            # Stage 2: detect new latent setup on today's bar if none is active
+                            if setup is None and key not in open_pairs:
+                                candidate = strat.detect_setup(ticker, ind, meta)
+                                if candidate is not None:
+                                    _save_setup(conn, candidate, status="active")
+                                    active_setups[key] = candidate
+                                    new_setups += 1
+            finally:
+                mem.close()
 
         exits_closed = update_open_signals(cfg)
         finished_at = datetime.now(timezone.utc).replace(tzinfo=None)

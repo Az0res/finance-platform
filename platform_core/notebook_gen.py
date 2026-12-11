@@ -38,7 +38,7 @@ print("Analytics dir:", cfg.paths.analytics_dir)
 
 mem = duckdb.connect(":memory:")
 bars = mem.execute(
-    f"SELECT * FROM read_parquet('{{cfg.paths.daily_parquet}}') WHERE ticker = ? ORDER BY date",
+    f"SELECT * FROM read_parquet('{{cfg.paths.daily_parquet_glob}}') WHERE ticker = ? ORDER BY date",
     [TICKER],
 ).df()
 meta = mem.execute(

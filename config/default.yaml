@@ -1,5 +1,13 @@
 # Default configuration for finance-platform
 
+ingest:
+  # Keep a rolling 3-year window (~750 trading days) in curated Parquet to keep
+  # memory and disk footprint small on a 4 GB Raspberry Pi (raw CSVs retain full history).
+  # Set to 0 to ingest full history.
+  lookback_years: 3
+  csv_batch_size: 300
+  scan_batch_size: 400
+
 universe:
   # Markets to include in scanning (matches tickers/<List>.csv stems)
   markets: ["US", "Euronext", "London", "Xetra"]

@@ -184,9 +184,9 @@ def simulate_exit_over_bars(
 
 def update_open_signals(cfg: AppConfig) -> int:
     """Evaluate all open triggered_signals against latest curated daily bars and close finished ones."""
-    daily_path = cfg.paths.daily_parquet
-    if not daily_path.is_file():
+    if not cfg.paths.has_daily_data():
         return 0
+    daily_glob = cfg.paths.daily_parquet_glob
 
     with connect_db(cfg.paths.duckdb_path) as conn:
         open_df = conn.execute(
@@ -216,7 +216,7 @@ def update_open_signals(cfg: AppConfig) -> int:
         placeholders = ", ".join(f"'{t}'" for t in tickers)
         bars_all = duckdb.connect(":memory:").execute(
             f"""
-            SELECT * FROM read_parquet('{daily_path}')
+            SELECT * FROM read_parquet('{daily_glob}')
             WHERE ticker IN ({placeholders})
             ORDER BY ticker, date
             """

@@ -19,7 +19,7 @@ def test_bollinger_squeeze_and_ichimoku_no_lookahead(tmp_path: Path) -> None:
         analytics_dir=tmp_path / "analytics",
     )
     run_incremental_ingest(cfg)
-    daily = pd.read_parquet(cfg.paths.daily_parquet)
+    daily = pd.read_parquet(cfg.paths.daily_dir)
 
     # SQUE has a 25-day tight Bollinger squeeze at the end -> low bandwidth rank
     sque = daily[daily["ticker"] == "SQUE"].sort_values("date").reset_index(drop=True)

@@ -22,7 +22,7 @@ def _load_ind(tmp_path: Path, ticker: str):
         analytics_dir=tmp_path / "analytics",
     )
     run_incremental_ingest(cfg)
-    daily = pd.read_parquet(cfg.paths.daily_parquet)
+    daily = pd.read_parquet(cfg.paths.daily_dir)
     meta_df = pd.read_parquet(cfg.paths.meta_parquet).set_index("ticker")
     t_df = daily[daily["ticker"] == ticker].sort_values("date").reset_index(drop=True)
     return compute_all_indicators(t_df, cfg.indicators), meta_df.loc[ticker].to_dict()

@@ -48,8 +48,15 @@ class Paths:
         return self.analytics_dir / "curated"
 
     @property
-    def daily_parquet(self) -> Path:
-        return self.curated_dir / "daily_bars.parquet"
+    def daily_dir(self) -> Path:
+        return self.curated_dir / "daily_bars"
+
+    @property
+    def daily_parquet_glob(self) -> str:
+        return str(self.daily_dir / "*.parquet")
+
+    def has_daily_data(self) -> bool:
+        return self.daily_dir.is_dir() and any(self.daily_dir.glob("*.parquet"))
 
     @property
     def meta_parquet(self) -> Path:
@@ -64,6 +71,10 @@ class Paths:
 class AppConfig:
     paths: Paths
     raw: dict[str, Any]
+
+    @property
+    def ingest(self) -> dict[str, Any]:
+        return self.raw.get("ingest", {})
 
     @property
     def universe(self) -> dict[str, Any]:

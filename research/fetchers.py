@@ -176,14 +176,14 @@ def gather_ticker_context(
 ) -> dict[str, Any]:
     """Assemble local market/indicator snapshot + live Reddit/news/Trends/options context."""
     local_snapshot: dict[str, Any] = {"ticker": ticker}
-    if cfg.paths.meta_parquet.is_file() and cfg.paths.daily_parquet.is_file():
+    if cfg.paths.meta_parquet.is_file() and cfg.paths.has_daily_data():
         mem = duckdb.connect(":memory:")
         meta_df = mem.execute(
             f"SELECT * FROM read_parquet('{cfg.paths.meta_parquet}') WHERE ticker = ?",
             [ticker],
         ).df()
         bars_df = mem.execute(
-            f"SELECT * FROM read_parquet('{cfg.paths.daily_parquet}') WHERE ticker = ? ORDER BY date",
+            f"SELECT * FROM read_parquet('{cfg.paths.daily_parquet_glob}') WHERE ticker = ? ORDER BY date",
             [ticker],
         ).df()
         mem.close()

@@ -19,12 +19,12 @@ def get_eligible_universe(
     as_of_date: date | None = None,
 ) -> pd.DataFrame:
     """Return eligible tickers and summary stats passing Stage 1 filters."""
-    daily_path = cfg.paths.daily_parquet
     meta_path = cfg.paths.meta_parquet
-    if not daily_path.is_file() or not meta_path.is_file():
+    if not cfg.paths.has_daily_data() or not meta_path.is_file():
         raise FileNotFoundError(
             f"Curated parquet files missing in {cfg.paths.curated_dir}. Run `python -m platform_core.ingest` first."
         )
+    daily_glob = cfg.paths.daily_parquet_glob
 
     u = cfg.universe
     markets = list(u.get("markets", ["US", "Euronext", "London", "Xetra"]))
@@ -38,7 +38,7 @@ def get_eligible_universe(
     with duckdb.connect(":memory:") as conn:
         if as_of_date is None:
             max_dt = conn.execute(
-                f"SELECT MAX(date)::DATE FROM read_parquet('{daily_path}')"
+                f"SELECT MAX(date)::DATE FROM read_parquet('{daily_glob}')"
             ).fetchone()[0]
             if max_dt is None:
                 return pd.DataFrame()
@@ -65,7 +65,7 @@ def get_eligible_universe(
                 volume,
                 dollar_volume,
                 ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY date DESC) AS rn
-            FROM read_parquet('{daily_path}')
+            FROM read_parquet('{daily_glob}')
             WHERE date::DATE <= DATE '{ref_date.isoformat()}'
         ),
         stats AS (
