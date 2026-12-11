@@ -61,6 +61,7 @@ def run_historical_backfill(
         if clear_previous_prefill:
             conn.execute("DELETE FROM after_action_reports WHERE is_historical_prefill = TRUE")
             conn.execute("DELETE FROM triggered_signals WHERE trigger_source = 'historical_prefill'")
+            conn.execute("DELETE FROM setup_candidates WHERE status = 'active'")
 
         mem = duckdb.connect(":memory:")
         try:
@@ -87,13 +88,27 @@ def run_historical_backfill(
                         active_setup: SetupCandidate | None = None
                         cooldown_until: datetime | None = None
 
-                        for i in range(start_i, len(ind)):
-                            bar = ind.iloc[i]
-                            bar_dt = _to_datetime(bar["date"])
+                        # Vectorized pre-screen to skip bar slicing when a strategy's setup precondition
+                        # cannot possibly be met (keeps Pi backfill fast with identical outputs).
+                        if strat.strategy_id == "squeeze_accumulation_breakout":
+                            possible_mask = (ind["bb_bw_rank"] <= 0.35).fillna(False).to_numpy()
+                        elif strat.strategy_id == "post_surge_pullback":
+                            surge_bar = (ind["daily_return"] >= 0.14) & (ind["rvol"] >= 3.2)
+                            possible_mask = surge_bar.rolling(5, min_periods=1).max().fillna(0).astype(bool).to_numpy()
+                        else:
+                            possible_mask = None
 
+                        dates_arr = ind["date"].to_numpy()
+
+                        for i in range(start_i, len(ind)):
+                            if active_setup is None and possible_mask is not None and not possible_mask[i]:
+                                continue
+
+                            bar_dt = _to_datetime(dates_arr[i])
                             if cooldown_until is not None and bar_dt <= cooldown_until:
                                 continue
 
+                            bar = ind.iloc[i]
                             window_df = ind.iloc[: i + 1]
 
                             if active_setup is not None:

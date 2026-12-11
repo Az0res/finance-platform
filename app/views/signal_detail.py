@@ -55,14 +55,15 @@ def render(cfg: AppConfig) -> None:
     if not reports.empty and sel_id in set(reports["signal_id"]):
         aa_row = reports[reports["signal_id"] == sel_id].iloc[0].to_dict()
 
-    # Header KPI strip
-    c1, c2, c3, c4, c5 = st.columns(5)
+    # Header KPI strip (compact formatting to avoid truncation on 1280px viewports)
+    ccy = sig.get("currency") or ""
+    c1, c2, c3, c4, c5 = st.columns([1.0, 1.2, 1.2, 1.1, 1.1])
     c1.metric("Ticker", ticker, sig.get("market") or "")
-    c2.metric("Rank", rank_label(sig["rank"]), f"{float(sig['score']):.0f} / 100")
-    c3.metric("Trigger", sig["trigger_type"].upper(), str(sig["triggered_at"])[:10])
-    c4.metric("Entry Price", f"{float(sig['entry_price']):.2f} {sig.get('currency') or ''}".strip())
+    c2.metric("Rank", sig["rank"].upper(), f"Score {float(sig['score']):.0f}/100")
+    c3.metric("Trigger", sig["trigger_type"].capitalize(), str(sig["triggered_at"])[:10])
+    c4.metric(f"Entry ({ccy})" if ccy else "Entry", f"{float(sig['entry_price']):.2f}")
     if aa_row:
-        c5.metric("Closed Return", f"{float(aa_row['return_pct']):+.2f}%", aa_row["exit_reason"])
+        c5.metric("Return", f"{float(aa_row['return_pct']):+.2f}%", aa_row["exit_reason"])
     else:
         c5.metric("Status", sig["status"].upper(), sig["trigger_source"])
 

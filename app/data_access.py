@@ -1,4 +1,10 @@
-"""Read-only DuckDB and Parquet data-access helpers for the Streamlit Web UI."""
+"""Read-only DuckDB and Parquet data-access helpers for the Streamlit Web UI.
+
+Heavy multi-thousand-ticker reads (`load_ticker_table`, `load_ticker_meta`,
+`load_after_action_reports`, `load_triggered_signals`) are cached with
+`@st.cache_data` keyed on file modification stamps so UI filtering/search stays
+sub-second on a Raspberry Pi while auto-refreshing whenever new data lands.
+"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,20 +13,64 @@ from typing import Any
 import duckdb
 import pandas as pd
 
+try:
+    import streamlit as st
+    _cache_data = st.cache_data
+except Exception:  # pragma: no cover - fallback when imported without Streamlit
+    def _cache_data(**_kw):
+        def _wrap(fn):
+            return fn
+        return _wrap
+
 from platform_core.config import AppConfig
 from platform_core.db import connect_db, init_db
 from platform_core.indicators import compute_all_indicators
+
+
+def _file_stamp(paths: list[Path]) -> tuple[tuple[str, float, int], ...]:
+    items = []
+    for p in paths:
+        if p.is_file():
+            st_res = p.stat()
+            items.append((p.name, round(st_res.st_mtime, 2), st_res.st_size))
+    return tuple(items)
+
+
+def _db_stamp(cfg: AppConfig) -> tuple[tuple[str, float, int], ...]:
+    wal = Path(f"{cfg.paths.duckdb_path}.wal")
+    return _file_stamp([cfg.paths.duckdb_path, wal, cfg.paths.meta_parquet])
+
+
+def _curated_stamp(cfg: AppConfig) -> tuple[tuple[str, float, int], ...]:
+    shards = sorted(cfg.paths.daily_dir.glob("*.parquet")) if cfg.paths.daily_dir.is_dir() else []
+    return _file_stamp([cfg.paths.meta_parquet, *shards])
 
 
 def ensure_ready(cfg: AppConfig) -> None:
     init_db(cfg.paths.duckdb_path)
 
 
-def load_triggered_signals(cfg: AppConfig, status: str | None = "open") -> pd.DataFrame:
-    ensure_ready(cfg)
+@_cache_data(ttl=300, show_spinner=False)
+def _cached_ticker_meta(meta_path_str: str, _stamp: tuple) -> pd.DataFrame:
+    return pd.read_parquet(meta_path_str)
+
+
+def load_ticker_meta(cfg: AppConfig) -> pd.DataFrame:
+    if not cfg.paths.meta_parquet.is_file():
+        return pd.DataFrame()
+    return _cached_ticker_meta(str(cfg.paths.meta_parquet), _file_stamp([cfg.paths.meta_parquet])).copy()
+
+
+@_cache_data(ttl=300, show_spinner=False)
+def _cached_triggered_signals(
+    db_path_str: str,
+    meta_path_str: str,
+    status: str | None,
+    _stamp: tuple,
+) -> pd.DataFrame:
     where = "WHERE ts.status = ?" if status else ""
     params = [status] if status else []
-    with connect_db(cfg.paths.duckdb_path, read_only=True) as conn:
+    with connect_db(Path(db_path_str), read_only=True) as conn:
         df = conn.execute(
             f"""
             SELECT
@@ -36,10 +86,21 @@ def load_triggered_signals(cfg: AppConfig, status: str | None = "open") -> pd.Da
             """,
             params,
         ).df()
-    if df.empty or not cfg.paths.meta_parquet.is_file():
+    meta_p = Path(meta_path_str)
+    if df.empty or not meta_p.is_file():
         return df
-    meta = load_ticker_meta(cfg)[["ticker", "name", "market", "currency", "market_cap_tier", "short_percent_of_float"]]
+    meta = pd.read_parquet(meta_p)[["ticker", "name", "market", "currency", "market_cap_tier", "short_percent_of_float"]]
     return df.merge(meta, on="ticker", how="left")
+
+
+def load_triggered_signals(cfg: AppConfig, status: str | None = "open") -> pd.DataFrame:
+    ensure_ready(cfg)
+    return _cached_triggered_signals(
+        str(cfg.paths.duckdb_path),
+        str(cfg.paths.meta_parquet),
+        status,
+        _db_stamp(cfg),
+    ).copy()
 
 
 def load_signal_by_id(cfg: AppConfig, signal_id: str) -> dict[str, Any] | None:
@@ -52,13 +113,17 @@ def load_signal_by_id(cfg: AppConfig, signal_id: str) -> dict[str, Any] | None:
     return sub.iloc[0].to_dict()
 
 
-def load_after_action_reports(cfg: AppConfig) -> pd.DataFrame:
-    ensure_ready(cfg)
-    with connect_db(cfg.paths.duckdb_path, read_only=True) as conn:
-        df = conn.execute(
+@_cache_data(ttl=300, show_spinner=False)
+def _cached_after_action_reports(db_path_str: str, _stamp: tuple) -> pd.DataFrame:
+    with connect_db(Path(db_path_str), read_only=True) as conn:
+        return conn.execute(
             "SELECT * FROM after_action_reports ORDER BY exit_at DESC"
         ).df()
-    return df
+
+
+def load_after_action_reports(cfg: AppConfig) -> pd.DataFrame:
+    ensure_ready(cfg)
+    return _cached_after_action_reports(str(cfg.paths.duckdb_path), _db_stamp(cfg)).copy()
 
 
 def load_active_setups(cfg: AppConfig) -> pd.DataFrame:
@@ -93,19 +158,8 @@ def load_recent_poll_runs(cfg: AppConfig, limit: int = 10) -> pd.DataFrame:
         ).df()
 
 
-def load_ticker_meta(cfg: AppConfig) -> pd.DataFrame:
-    if not cfg.paths.meta_parquet.is_file():
-        return pd.DataFrame()
-    return pd.read_parquet(cfg.paths.meta_parquet)
-
-
-def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
-    """Fast DuckDB summary table of all tickers with latest price, 1d %, RVOL, and company info."""
-    if not cfg.paths.meta_parquet.is_file():
-        return pd.DataFrame()
-    if not cfg.paths.has_daily_data():
-        return load_ticker_meta(cfg)
-
+@_cache_data(ttl=300, show_spinner=False)
+def _cached_ticker_table(meta_path_str: str, daily_glob: str, _stamp: tuple) -> pd.DataFrame:
     sql = f"""
     WITH ranked AS (
         SELECT
@@ -115,7 +169,7 @@ def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
             volume,
             dollar_volume,
             ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY date DESC) AS rn
-        FROM read_parquet('{cfg.paths.daily_parquet_glob}')
+        FROM read_parquet('{daily_glob}')
     ),
     latest AS (
         SELECT
@@ -153,12 +207,25 @@ def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
             ELSE NULL
         END AS rvol,
         l.median_dollar_vol_20d
-    FROM read_parquet('{cfg.paths.meta_parquet}') m
+    FROM read_parquet('{meta_path_str}') m
     LEFT JOIN latest l ON m.ticker = l.ticker
     ORDER BY m.ticker
     """
     with duckdb.connect(":memory:") as conn:
         return conn.execute(sql).df()
+
+
+def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
+    """Cached DuckDB summary table of all tickers with latest price, 1d %, RVOL, and company info."""
+    if not cfg.paths.meta_parquet.is_file():
+        return pd.DataFrame()
+    if not cfg.paths.has_daily_data():
+        return load_ticker_meta(cfg)
+    return _cached_ticker_table(
+        str(cfg.paths.meta_parquet),
+        cfg.paths.daily_parquet_glob,
+        _curated_stamp(cfg),
+    ).copy()
 
 
 def load_ticker_daily_indicators(cfg: AppConfig, ticker: str) -> pd.DataFrame:
@@ -194,7 +261,6 @@ def load_ticker_intraday_5m(cfg: AppConfig, ticker: str, max_months: int = 2) ->
             "Volume": "volume",
         }
     )
-    # Normalize London GBp intraday prices if applicable
     meta = load_ticker_meta(cfg)
     divisor = 1.0
     if not meta.empty and ticker in set(meta["ticker"]):

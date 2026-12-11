@@ -34,7 +34,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class SqueezeAccumulationBreakout(BaseStrategy):
     strategy_id = "squeeze_accumulation_breakout"
-    version = "1.0.0"
+    version = "1.1.0"
     trigger_type = "breakout"
     setup_validity_days = 5
 
@@ -56,7 +56,7 @@ class SqueezeAccumulationBreakout(BaseStrategy):
         min_bw_5 = recent_5["bb_bw_rank"].min() if "bb_bw_rank" in recent_5 else float("nan")
         if pd.isna(bw_rank) or pd.isna(min_bw_5):
             return None
-        if float(min_bw_5) > 0.30 or float(bw_rank) > 0.40:
+        if float(min_bw_5) > 0.22 or float(bw_rank) > 0.30:
             return None
 
         # Avoid arming on a bar that already had a huge breakout blow-off
@@ -68,14 +68,16 @@ class SqueezeAccumulationBreakout(BaseStrategy):
         up_days = recent_7[recent_7["close"] >= recent_7["open"]]
         max_accum_rvol = float(up_days["rvol"].max()) if not up_days.empty and up_days["rvol"].notna().any() else 0.0
         ud_ratio = float(last.get("up_down_vol_ratio_10", 0.0) or 0.0)
-        if max_accum_rvol < 1.8 and ud_ratio < 1.35:
+        if max_accum_rvol < 2.2 and ud_ratio < 1.65:
             return None
 
-        # Constructive Ichimoku structure: not deep below cloud & Kijun
+        # Constructive Ichimoku structure: must be inside/above cloud and near/above Kijun-sen
         kijun = last.get("kijun_sen")
         close = float(last["close"])
         pvc = str(last.get("price_vs_cloud", "unknown"))
-        if pd.notna(kijun) and close < float(kijun) * 0.96 and pvc == "below":
+        if pvc == "below":
+            return None
+        if pd.notna(kijun) and close < float(kijun) * 0.99:
             return None
 
         resistance = float(box_window["high"].max())
@@ -149,21 +151,23 @@ class SqueezeAccumulationBreakout(BaseStrategy):
 
         close = float(last["close"])
         open_ = float(last["open"])
+        high = float(last["high"])
+        low = float(last["low"])
         rvol = float(last.get("rvol", 0.0) or 0.0)
         bb_upper = last.get("bb_upper")
 
-        broke_resistance = close > resistance
+        broke_resistance = close > resistance * 1.005
         broke_bb = pd.notna(bb_upper) and close > float(bb_upper)
-        if broke_resistance and close > open_ and rvol >= 1.6:
+        close_pos = (close - low) / (high - low) if high > low else 1.0
+        if broke_resistance and broke_bb and close > open_ and close_pos >= 0.50 and rvol >= 2.3:
             breakout_pct = (close / resistance) - 1.0
-            bb_note = " and upper Bollinger Band" if broke_bb else ""
             return TriggerResult(
                 trigger_type=self.trigger_type,
                 entry_price=close,
                 triggered_at=bar_dt,
                 rationale=(
-                    f"Breakout close {close:.2f} (+{breakout_pct:.1%} above resistance {resistance:.2f}{bb_note}) "
-                    f"on confirming volume (RVOL {rvol:.1f}x)."
+                    f"Breakout close {close:.2f} (+{breakout_pct:.1%} above resistance {resistance:.2f} "
+                    f"and upper Bollinger Band) on confirming volume (RVOL {rvol:.1f}x)."
                 ),
                 metrics={
                     "rvol": round(rvol, 3),

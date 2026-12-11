@@ -64,10 +64,10 @@ def render(cfg: AppConfig) -> None:
     pf = gross_win / gross_loss if gross_loss > 0 else float("inf")
 
     k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Closed Signals", len(df))
+    k1.metric("Closed Signals", f"{len(df):,}")
     k2.metric("Win Rate", f"{win_rate:.1f}%")
     k3.metric("Avg Return", f"{rets.mean():+.2f}%")
-    k4.metric("Avg MFE / MAE", f"{df['mfe_pct'].mean():+.1f}% / {df['mae_pct'].mean():+.1f}%")
+    k4.metric("Avg MFE", f"{df['mfe_pct'].mean():+.1f}%", f"MAE {df['mae_pct'].mean():+.1f}%", delta_color="off")
     k5.metric("Profit Factor", f"{pf:.2f}" if pf != float("inf") else "∞")
 
     # Strategy / Rank KPI table

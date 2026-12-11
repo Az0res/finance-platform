@@ -36,7 +36,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class PostSurgePullback(BaseStrategy):
     strategy_id = "post_surge_pullback"
-    version = "1.0.0"
+    version = "1.1.0"
     trigger_type = "pullback"
     setup_validity_days = 4
 
@@ -49,15 +49,14 @@ class PostSurgePullback(BaseStrategy):
         if len(ind_df) < 60:
             return None
 
-        # Look for an impulse surge 1..5 bars ago (not strictly on today's bar if already pulling back,
-        # or on today's bar to arm for pullback over the next 4 trading days)
+        # Look for a high-conviction impulse surge in the last 5 bars
         lookback = ind_df.iloc[-5:]
         surge_idx = None
         for pos in range(len(lookback) - 1, -1, -1):
             row = lookback.iloc[pos]
             ret = float(row.get("daily_return", 0.0) or 0.0)
             rvol = float(row.get("rvol", 0.0) or 0.0)
-            if ret >= 0.10 and rvol >= 2.5:
+            if ret >= 0.14 and rvol >= 3.2:
                 surge_idx = ind_df.index[-len(lookback) + pos]
                 break
 
@@ -72,6 +71,10 @@ class PostSurgePullback(BaseStrategy):
         surge_high = float(post_surge["high"].max())
         close = float(last["close"])
         if close < surge_low:
+            return None
+        kijun = last.get("kijun_sen")
+        pvc = str(last.get("price_vs_cloud", "unknown"))
+        if pvc == "below" and pd.notna(kijun) and close < float(kijun):
             return None
 
         detected_at = _to_datetime(last["date"])
@@ -191,10 +194,13 @@ class PostSurgePullback(BaseStrategy):
         if not support_hits:
             return None
 
-        # Bounce confirmation: bullish bar reclaiming momentum with volume pickup
+        # Bounce confirmation: bullish bar closing in upper half with renewed volume
+        high = float(last["high"])
+        low = float(last["low"])
+        close_pos = (close - low) / (high - low) if high > low else 1.0
         reclaimed = close > prev_close and (close >= prev_high * 0.995 or close > float(last.get("ema_10") or 0.0))
-        vol_pickup = rvol >= 1.2 or float(last["volume"]) > float(prev["volume"]) * 1.15
-        if close > open_ and reclaimed and vol_pickup:
+        vol_pickup = rvol >= 1.5 or (rvol >= 1.2 and float(last["volume"]) > float(prev["volume"]) * 1.25)
+        if close > open_ and close_pos >= 0.50 and reclaimed and vol_pickup:
             return TriggerResult(
                 trigger_type=self.trigger_type,
                 entry_price=close,

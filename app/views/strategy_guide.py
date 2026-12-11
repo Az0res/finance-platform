@@ -50,17 +50,17 @@ workflow into two strict stages:
         col1, col2 = st.columns(2)
         with col1:
             with st.container(border=True):
-                st.markdown("### 1. `squeeze_accumulation_breakout` (v1.0)")
+                st.markdown("### 1. `squeeze_accumulation_breakout` (v1.1)")
                 st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~5 trading days")
                 st.markdown(
                     """
 **Stage 2 (Latent Setup):**
-- **Bollinger Bandwidth Squeeze:** 60-day bandwidth percentile in the bottom `30%` (volatility compression).
-- **Accumulation Footprint:** Recent up-day `RVOL >= 1.8x` (or 10-day Up/Down volume ratio `>= 1.35`) without an already-extended blow-off bar.
-- **Constructive Ichimoku Context:** Price holding near/above Kijun-sen or inside/above the cloud.
+- **Bollinger Bandwidth Squeeze:** 60-day bandwidth percentile in the bottom `22%` (tight volatility compression).
+- **Accumulation Footprint:** Recent up-day `RVOL >= 2.2x` (or 10-day Up/Down volume ratio `>= 1.65`) without an already-extended blow-off bar.
+- **Constructive Ichimoku Context:** Price inside or above the Ichimoku Cloud and holding near/above Kijun-sen.
 
 **Stage 3 (Breakout Trigger):**
-- Close breaks above the 15-day squeeze box resistance (and ideally the upper Bollinger Band) with confirming volume (`RVOL >= 1.6x` daily, or live intraday breakout momentum).
+- Close breaks above the 15-day squeeze box resistance (`+0.5%`) **and** upper Bollinger Band, closing in the upper half of the bar with confirming volume (`RVOL >= 2.3x` daily, or live intraday breakout momentum).
 
 **Why it's useful:**
 Volatility is mean-reverting: unusually tight ranges ("Bollinger Squeezes") frequently precede sharp directional expansions. Pairing compression with abnormal up-day volume helps spot quiet accumulation *before* the crowd notices, especially in lower-float micro/small-caps.
@@ -74,17 +74,17 @@ Volatility is mean-reverting: unusually tight ranges ("Bollinger Squeezes") freq
 
         with col2:
             with st.container(border=True):
-                st.markdown("### 2. `post_surge_pullback` (v1.0)")
+                st.markdown("### 2. `post_surge_pullback` (v1.1)")
                 st.markdown("**Trigger Type:** `PULLBACK` · **Validity Window:** ~4 trading days")
                 st.markdown(
                     """
 **Stage 2 (Latent Setup):**
-- **Impulse Surge:** Recent high-volume ignition bar (`daily gain >= +10%` and `RVOL >= 2.5x`) within the last 1–5 sessions.
-- **Structure Intact:** Price remains above the surge candle's low (`surge_low`), separating sustained interest from an immediate one-day pump-and-dump collapse.
+- **Impulse Surge:** High-conviction ignition bar (`daily gain >= +14%` and `RVOL >= 3.2x`) within the last 1–5 sessions.
+- **Structure Intact:** Price remains above `surge_low` and not trapped below both the Ichimoku Cloud and Kijun-sen.
 
 **Stage 3 (Pullback Trigger):**
 - Controlled retracement (`>= 3%` off peak) on lighter volume into dynamic support (`EMA 10`, `Tenkan-sen`, `Kijun-sen`, `BB mid`, or a `25%–70%` flag retracement).
-- **Bounce Confirmation:** Bullish bar reclaiming momentum (`close > open` and `close > prior close`) with renewed volume (`RVOL >= 1.2x` or volume > prior bar).
+- **Bounce Confirmation:** Bullish bar closing in the upper half (`close > open` and `close > prior close`) with renewed volume (`RVOL >= 1.5x`).
 
 **Why it's useful:**
 Chasing the first vertical meme/momentum spike exposes you to brutal immediate drawdowns. Waiting for a lower-volume pullback and confirmed bounce lets you enter the *second wave* with a clear, tight invalidation level (`surge_low`) and much better reward-to-risk.

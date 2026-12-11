@@ -453,7 +453,8 @@ def run_incremental_ingest(
         # Group changed tickers by market shard
         changed_by_shard: dict[str, list[str]] = defaultdict(list)
         for ticker in changed_tickers:
-            mkt = str((meta_lookup.get(ticker) or {}).get("market") or "")
+            raw_mkt = (meta_lookup.get(ticker) or {}).get("market")
+            mkt = "" if (raw_mkt is None or pd.isna(raw_mkt)) else str(raw_mkt)
             changed_by_shard[_safe_shard_name(mkt)].append(ticker)
 
         affected_shards = set(changed_by_shard.keys())
