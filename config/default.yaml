@@ -58,5 +58,6 @@ schedule:
   timezone: "Europe/Berlin"
   daily_batch_cron: "30 7 * * 2-6"
   intraday_poll_minutes: 15
+  max_poll_tickers: 40
   market_hours_start: "08:00"
   market_hours_end: "22:15"

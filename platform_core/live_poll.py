@@ -147,7 +147,24 @@ def run_intraday_poll(
             )
             for r in setup_rows
         ]
-        tickers = sorted({s.ticker for s in setups})
+        # Bound live Yahoo 5m requests per 15-min poll to avoid rate limits
+        max_poll = int(cfg.schedule.get("max_poll_tickers", 40))
+        setups.sort(key=lambda s: s.detected_at, reverse=True)
+        tickers: list[str] = []
+        seen: set[str] = set()
+        for s in setups:
+            if s.ticker not in seen:
+                seen.add(s.ticker)
+                tickers.append(s.ticker)
+            if max_poll > 0 and len(tickers) >= max_poll:
+                break
+        if len(seen) < len({s.ticker for s in setups}):
+            log.info(
+                "Capping live 5m poll to %d most recent active tickers (out of %d active setups)",
+                len(tickers),
+                len(setups),
+            )
+        setups = [s for s in setups if s.ticker in seen]
         live_bars = fetch_fn(tickers)
 
         # Load curated daily bars + meta ONLY for active setup tickers
