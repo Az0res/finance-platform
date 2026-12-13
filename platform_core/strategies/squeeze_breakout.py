@@ -34,7 +34,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class SqueezeAccumulationBreakout(BaseStrategy):
     strategy_id = "squeeze_accumulation_breakout"
-    version = "1.1.0"
+    version = "1.2.0"
     trigger_type = "breakout"
     setup_validity_days = 5
 
@@ -159,7 +159,9 @@ class SqueezeAccumulationBreakout(BaseStrategy):
         broke_resistance = close > resistance * 1.005
         broke_bb = pd.notna(bb_upper) and close > float(bb_upper)
         close_pos = (close - low) / (high - low) if high > low else 1.0
-        if broke_resistance and broke_bb and close > open_ and close_pos >= 0.50 and rvol >= 2.3:
+        day_ret = float(last.get("daily_return", 0.0) or 0.0)
+        # Avoid chasing extreme >12% single-day blow-off spikes that immediately mean-revert
+        if broke_resistance and broke_bb and close > open_ and close_pos >= 0.50 and rvol >= 2.3 and day_ret <= 0.12:
             breakout_pct = (close / resistance) - 1.0
             return TriggerResult(
                 trigger_type=self.trigger_type,

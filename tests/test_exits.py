@@ -78,3 +78,20 @@ def test_momentum_failure_and_max_holding_window() -> None:
     assert out_time is not None
     assert out_time.exit_reason == "max_holding_window"
     assert abs(out_time.return_pct - 2.0) < 1e-6
+
+
+def test_hard_max_stop_loss_cap_bounds_wide_atr() -> None:
+    entry_at = datetime(2026, 12, 1)
+    # Huge ATR=10 would normally put 1.75x ATR stop at 82.5 (-17.5%),
+    # but max_stop_loss_pct=0.07 must cap stop at 93.0 (-7.0%).
+    cfg = {**BASE_CFG, "trailing_stop_atr_mult": 1.75, "max_stop_loss_pct": 0.07}
+    future = _bars(
+        [
+            {"date": "2026-12-02", "open": 99.0, "high": 100.0, "low": 91.0, "close": 92.0, "atr_14": 10.0, "kijun_sen": 90.0},
+        ]
+    )
+    outcome = simulate_exit_over_bars(100.0, 10.0, entry_at, future, cfg)
+    assert outcome is not None
+    assert outcome.exit_reason == "trailing_stop"
+    assert abs(outcome.exit_price - 93.0) < 1e-6
+    assert abs(outcome.return_pct - (-7.0)) < 1e-6

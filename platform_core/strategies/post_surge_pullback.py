@@ -36,7 +36,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class PostSurgePullback(BaseStrategy):
     strategy_id = "post_surge_pullback"
-    version = "1.1.0"
+    version = "1.2.0"
     trigger_type = "pullback"
     setup_validity_days = 4
 
@@ -47,6 +47,20 @@ class PostSurgePullback(BaseStrategy):
         meta: dict[str, Any],
     ) -> SetupCandidate | None:
         if len(ind_df) < 60:
+            return None
+
+        # Positive-edge filter: avoid illiquid micro-cap pump-and-dumps where gap-down stops bleed.
+        # Require either >= 500M market cap OR >= 1.5M point-in-time 20d median dollar volume.
+        mc = meta.get("market_cap")
+        has_mc = mc is not None and pd.notna(mc) and float(mc) > 0
+        med_dvol = (
+            float(ind_df["dollar_volume"].tail(20).median())
+            if "dollar_volume" in ind_df.columns
+            else float(meta.get("median_dollar_vol_20d") or 0.0)
+        )
+        mc_ok = has_mc and float(mc) >= 500_000_000
+        dvol_ok = pd.notna(med_dvol) and med_dvol >= 1_500_000
+        if not (mc_ok or dvol_ok):
             return None
 
         # Look for a high-conviction impulse surge in the last 5 bars
@@ -192,6 +206,10 @@ class PostSurgePullback(BaseStrategy):
             support_hits.append(f"{retrace_frac:.0%} flag retrace")
 
         if not support_hits:
+            return None
+
+        # Risk/reward gate: don't chase a bounce bar that already ran > 12% off the pullback low
+        if close > 0 and ((close - pullback_low) / close) > 0.12:
             return None
 
         # Bounce confirmation: bullish bar closing in upper half with renewed volume

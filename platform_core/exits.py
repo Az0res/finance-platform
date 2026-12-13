@@ -46,19 +46,23 @@ def _to_datetime(val: Any) -> datetime:
 def build_exit_plan(entry_price: float, entry_atr: float | None, exit_cfg: dict[str, Any]) -> dict[str, Any]:
     """Build a human- and machine-readable exit plan stored on triggered signals."""
     atr = float(entry_atr) if (entry_atr is not None and pd.notna(entry_atr) and float(entry_atr) > 0) else entry_price * 0.04
-    trail_mult = float(exit_cfg.get("trailing_stop_atr_mult", 2.0))
-    scale_pct = float(exit_cfg.get("scale_out_target_pct", 0.15))
+    trail_mult = float(exit_cfg.get("trailing_stop_atr_mult", 1.75))
+    max_stop_pct = float(exit_cfg.get("max_stop_loss_pct", 0.07))
+    scale_pct = float(exit_cfg.get("scale_out_target_pct", 0.10))
     scale_frac = float(exit_cfg.get("scale_out_fraction", 0.50))
     post_scale_mult = float(exit_cfg.get("post_scale_trailing_atr_mult", 1.25))
     mom_ind = str(exit_cfg.get("momentum_fail_indicator", "kijun"))
     max_days = int(exit_cfg.get("max_holding_trading_days", 7))
 
-    initial_stop = max(0.01, entry_price - trail_mult * atr)
+    atr_stop = entry_price - trail_mult * atr
+    pct_stop = entry_price * (1.0 - max_stop_pct) if max_stop_pct > 0 else 0.0
+    initial_stop = max(0.01, atr_stop, pct_stop)
     scale_target = entry_price * (1.0 + scale_pct)
     return {
         "entry_atr": round(atr, 6),
         "initial_stop_price": round(initial_stop, 4),
         "trailing_stop_atr_mult": trail_mult,
+        "max_stop_loss_pct": max_stop_pct,
         "scale_out_target_price": round(scale_target, 4),
         "scale_out_target_pct": scale_pct,
         "scale_out_fraction": scale_frac,
@@ -86,6 +90,7 @@ def simulate_exit_over_bars(
     plan = build_exit_plan(entry_price, entry_atr, exit_cfg)
     atr = float(plan["entry_atr"])
     trail_mult = float(plan["trailing_stop_atr_mult"])
+    max_stop_pct = float(plan["max_stop_loss_pct"])
     scale_target = float(plan["scale_out_target_price"])
     scale_frac = float(plan["scale_out_fraction"])
     post_scale_mult = float(plan["post_scale_trailing_atr_mult"])
@@ -138,11 +143,13 @@ def simulate_exit_over_bars(
             peak_price = max(peak_price, bar_high)
             stop_price = max(stop_price, entry_price, peak_price - post_scale_mult * bar_atr)
 
-        # Update trailing stop from new highs
+        # Update trailing stop from new highs (also bounded by max_stop_loss_pct)
         if bar_high > peak_price:
             peak_price = bar_high
             active_mult = post_scale_mult if scaled_out else trail_mult
-            stop_price = max(stop_price, peak_price - active_mult * bar_atr)
+            atr_trail = peak_price - active_mult * bar_atr
+            pct_trail = peak_price * (1.0 - max_stop_pct) if max_stop_pct > 0 else 0.0
+            stop_price = max(stop_price, atr_trail, pct_trail)
 
         # Check momentum-failure exit on daily close (after at least 1 full bar held)
         mom_val = bar.get(mom_col)

@@ -50,7 +50,7 @@ workflow into two strict stages:
         col1, col2 = st.columns(2)
         with col1:
             with st.container(border=True):
-                st.markdown("### 1. `squeeze_accumulation_breakout` (v1.1)")
+                st.markdown("### 1. `squeeze_accumulation_breakout` (v1.2)")
                 st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~5 trading days")
                 st.markdown(
                     """
@@ -74,16 +74,17 @@ Volatility is mean-reverting: unusually tight ranges ("Bollinger Squeezes") freq
 
         with col2:
             with st.container(border=True):
-                st.markdown("### 2. `post_surge_pullback` (v1.1)")
+                st.markdown("### 2. `post_surge_pullback` (v1.2)")
                 st.markdown("**Trigger Type:** `PULLBACK` · **Validity Window:** ~4 trading days")
                 st.markdown(
                     """
 **Stage 2 (Latent Setup):**
+- **Quality & Liquidity Guard:** Market cap `>= 500M` or 20-day median dollar volume `>= 1.5M` (avoids illiquid micro-cap gap-down traps).
 - **Impulse Surge:** High-conviction ignition bar (`daily gain >= +14%` and `RVOL >= 3.2x`) within the last 1–5 sessions.
 - **Structure Intact:** Price remains above `surge_low` and not trapped below both the Ichimoku Cloud and Kijun-sen.
 
 **Stage 3 (Pullback Trigger):**
-- Controlled retracement (`>= 3%` off peak) on lighter volume into dynamic support (`EMA 10`, `Tenkan-sen`, `Kijun-sen`, `BB mid`, or a `25%–70%` flag retracement).
+- Controlled retracement (`>= 3%` off peak) on lighter volume into dynamic support (`EMA 10`, `Tenkan-sen`, `Kijun-sen`, `BB mid`, or a `25%–70%` flag retracement), with bounce entry within `15%` of `surge_low`.
 - **Bounce Confirmation:** Bullish bar closing in the upper half (`close > open` and `close > prior close`) with renewed volume (`RVOL >= 1.5x`).
 
 **Why it's useful:**
@@ -231,7 +232,7 @@ Outside reading:
 Once a signal triggers, the exit simulator tracks four configurable guards from `config/default.yaml`
 (conservatively checking stop-loss before take-profit if both hit on the same bar):
 
-1. **ATR Trailing Stop:** Starts at `entry - {ex.get('trailing_stop_atr_mult', 2.0)}× ATR` and ratchets upward with every new high.
+1. **Capped ATR Trailing Stop:** Starts at `max(entry - {ex.get('trailing_stop_atr_mult', 1.75)}× ATR, entry × (1 - {float(ex.get('max_stop_loss_pct', 0.07)):.0%}))` and ratchets upward with every new high (hard `{float(ex.get('max_stop_loss_pct', 0.07)):.0%}` stop cap prevents wide-ATR stocks from taking `-12%` to `-16%` hits).
 2. **Tiered Scale-Out on the Way Up:** Books `{float(ex.get('scale_out_fraction', 0.5)):.0%}` profit at `+{float(ex.get('scale_out_target_pct', 0.15)):.0%}`, then protects breakeven and tightens the remaining stop to `{ex.get('post_scale_trailing_atr_mult', 1.25)}× ATR` so runners can keep running without giving back gains.
 3. **Momentum-Failure Guard:** After Day 1, exits if daily close falls below `{ex.get('momentum_fail_indicator', 'kijun')}`.
 4. **Max Holding Window:** Time-exits after `{ex.get('max_holding_trading_days', 7)}` trading days to prevent capital from sitting stagnant in fading hype.
