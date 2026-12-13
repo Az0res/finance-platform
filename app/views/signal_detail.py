@@ -76,8 +76,14 @@ def render(cfg: AppConfig) -> None:
     show_chikou = t4.checkbox("Chikou (visual)", value=False, key="sd_chikou")
     lookback = t5.slider("Daily bars shown", min_value=60, max_value=260, value=140, step=20)
 
-    tab_daily, tab_5m = st.tabs(["Daily Bars", "5-Minute Intraday Bars"])
-    with tab_daily:
+    timeframe = st.radio(
+        "Timeframe",
+        ["Daily Bars", "5-Minute Intraday Bars"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="sd_tf",
+    )
+    if timeframe == "Daily Bars":
         ind = load_ticker_daily_indicators(cfg, ticker)
         fig = build_price_chart(
             ind.tail(lookback),
@@ -91,8 +97,7 @@ def render(cfg: AppConfig) -> None:
             title_suffix="Daily",
         )
         st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
-
-    with tab_5m:
+    else:
         bars_5m = load_ticker_intraday_5m(cfg, ticker)
         if bars_5m.empty:
             st.info(f"No 5-minute intraday parquet bars found for {ticker}.")

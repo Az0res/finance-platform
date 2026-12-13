@@ -56,8 +56,14 @@ def _render_ticker_detail(cfg: AppConfig, row: dict) -> None:
     show_chikou = t4.checkbox("Chikou (visual)", value=False, key=f"te_chikou_{ticker}")
     lookback = t5.slider("Daily bars", 60, 260, 140, 20, key=f"te_lb_{ticker}")
 
-    tab_daily, tab_5m = st.tabs(["Daily Bars", "5-Minute Intraday"])
-    with tab_daily:
+    timeframe = st.radio(
+        "Timeframe",
+        ["Daily Bars", "5-Minute Intraday"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key=f"te_tf_{ticker}",
+    )
+    if timeframe == "Daily Bars":
         fig = build_price_chart(
             ind.tail(lookback),
             ticker=ticker,
@@ -68,7 +74,7 @@ def _render_ticker_detail(cfg: AppConfig, row: dict) -> None:
             title_suffix="Daily",
         )
         st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
-    with tab_5m:
+    else:
         bars_5m = load_ticker_intraday_5m(cfg, ticker)
         if bars_5m.empty:
             st.info(f"No 5-minute intraday parquet bars found for {ticker}.")
@@ -153,9 +159,32 @@ def render(cfg: AppConfig) -> None:
         "yahoo_url",
     ]
 
-    st.markdown(f"**Showing {len(sub)} ticker(s)** — click any row to inspect details")
+    # Paginate table & dropdown to 200 rows/page so WebSocket payload stays tiny (~95% smaller)
+    page_size = 200
+    total_matches = len(sub)
+    total_pages = max(1, (total_matches + page_size - 1) // page_size)
+    hdr_l, hdr_r = st.columns([3, 1.2])
+    page_num = 1
+    if total_pages > 1:
+        page_num = int(
+            hdr_r.number_input(
+                f"Page (1–{total_pages})",
+                min_value=1,
+                max_value=total_pages,
+                value=1,
+                step=1,
+                key="te_page",
+            )
+        )
+    start_idx = (page_num - 1) * page_size
+    page_df = sub.iloc[start_idx : start_idx + page_size].reset_index(drop=True)
+    hdr_l.markdown(
+        f"**Showing {start_idx + 1}–{start_idx + len(page_df)} of {total_matches:,} ticker(s)** "
+        "— click any row to inspect details"
+    )
+
     event = st.dataframe(
-        sub[display_cols],
+        page_df[display_cols],
         use_container_width=True,
         hide_index=True,
         on_select="rerun",
@@ -180,13 +209,13 @@ def render(cfg: AppConfig) -> None:
     selected_ticker: str | None = None
     sel_rows = event.selection.rows if event and hasattr(event, "selection") else []
     if sel_rows:
-        selected_ticker = str(sub.iloc[sel_rows[0]]["ticker"])
+        selected_ticker = str(page_df.iloc[sel_rows[0]]["ticker"])
         st.session_state["explorer_detail_ticker"] = selected_ticker
 
     # Compact action bar for explicit detail inspect + Yahoo Finance link
     bar1, bar2, bar3, bar4 = st.columns([2.2, 1.3, 1.4, 1.4])
-    tickers_list = sub["ticker"].tolist()
-    name_map = dict(zip(tickers_list, sub["name"].tolist()))
+    tickers_list = page_df["ticker"].tolist()
+    name_map = dict(zip(tickers_list, page_df["name"].tolist()))
     current_pick = st.session_state.get("explorer_detail_ticker")
     pick_idx = tickers_list.index(current_pick) if current_pick in tickers_list else 0
     picked = bar1.selectbox(

@@ -10,7 +10,7 @@ if _ROOT not in sys.path:
 
 import streamlit as st
 
-from app.data_access import load_active_setups, load_triggered_signals
+from app.data_access import load_sidebar_counts
 from app.views import (
     after_action_reports,
     sentiment_history,
@@ -39,11 +39,10 @@ with st.sidebar:
         value=False,
         help="Reveal internal Stage 2 latent setups (hidden by default so only triggered signals appear).",
     )
-    open_sigs = load_triggered_signals(cfg, status="open")
-    active_setups = load_active_setups(cfg)
+    open_count, setup_count = load_sidebar_counts(cfg)
     st.divider()
-    st.caption(f"Open Triggered Signals: **{len(open_sigs)}**")
-    st.caption(f"Arming Latent Setups: **{len(active_setups)}**")
+    st.caption(f"Open Triggered Signals: **{open_count}**")
+    st.caption(f"Arming Latent Setups: **{setup_count}**")
 
 pages = [
     st.Page(lambda: triggered_suggestions.render(cfg), title="Triggered Suggestions", icon="🎯", url_path="suggestions", default=True),

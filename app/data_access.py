@@ -1,12 +1,12 @@
 """Read-only DuckDB and Parquet data-access helpers for the Streamlit Web UI.
 
-Heavy multi-thousand-ticker reads (`load_ticker_table`, `load_ticker_meta`,
-`load_after_action_reports`, `load_triggered_signals`) are cached with
-`@st.cache_data` keyed on file modification stamps so UI filtering/search stays
-sub-second on a Raspberry Pi while auto-refreshing whenever new data lands.
+All multi-ticker reads are cached with `@st.cache_data` (no TTL expiry —
+invalidated automatically whenever file mtime/size changes) so repeated clicks,
+filtering, and navigation stay sub-second on a Raspberry Pi.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,11 +15,13 @@ import pandas as pd
 
 try:
     import streamlit as st
+
     _cache_data = st.cache_data
 except Exception:  # pragma: no cover - fallback when imported without Streamlit
     def _cache_data(**_kw):
         def _wrap(fn):
             return fn
+
         return _wrap
 
 from platform_core.config import AppConfig
@@ -46,11 +48,34 @@ def _curated_stamp(cfg: AppConfig) -> tuple[tuple[str, float, int], ...]:
     return _file_stamp([cfg.paths.meta_parquet, *shards])
 
 
+def _safe_shard_name(market: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", (market or "").strip())
+    return cleaned or "other"
+
+
 def ensure_ready(cfg: AppConfig) -> None:
     init_db(cfg.paths.duckdb_path)
 
 
-@_cache_data(ttl=300, show_spinner=False)
+@_cache_data(show_spinner=False)
+def _cached_sidebar_counts(db_path_str: str, _stamp: tuple) -> tuple[int, int]:
+    with connect_db(Path(db_path_str), read_only=True) as conn:
+        open_sigs = int(
+            conn.execute("SELECT COUNT(*) FROM triggered_signals WHERE status = 'open'").fetchone()[0]
+        )
+        active_setups = int(
+            conn.execute("SELECT COUNT(*) FROM setup_candidates WHERE status = 'active'").fetchone()[0]
+        )
+    return open_sigs, active_setups
+
+
+def load_sidebar_counts(cfg: AppConfig) -> tuple[int, int]:
+    """Return (open_triggered_signals_count, active_latent_setups_count) with minimal DB work."""
+    ensure_ready(cfg)
+    return _cached_sidebar_counts(str(cfg.paths.duckdb_path), _db_stamp(cfg))
+
+
+@_cache_data(show_spinner=False)
 def _cached_ticker_meta(meta_path_str: str, _stamp: tuple) -> pd.DataFrame:
     return pd.read_parquet(meta_path_str)
 
@@ -61,7 +86,7 @@ def load_ticker_meta(cfg: AppConfig) -> pd.DataFrame:
     return _cached_ticker_meta(str(cfg.paths.meta_parquet), _file_stamp([cfg.paths.meta_parquet])).copy()
 
 
-@_cache_data(ttl=300, show_spinner=False)
+@_cache_data(show_spinner=False)
 def _cached_triggered_signals(
     db_path_str: str,
     meta_path_str: str,
@@ -113,7 +138,7 @@ def load_signal_by_id(cfg: AppConfig, signal_id: str) -> dict[str, Any] | None:
     return sub.iloc[0].to_dict()
 
 
-@_cache_data(ttl=300, show_spinner=False)
+@_cache_data(show_spinner=False)
 def _cached_after_action_reports(db_path_str: str, _stamp: tuple) -> pd.DataFrame:
     with connect_db(Path(db_path_str), read_only=True) as conn:
         return conn.execute(
@@ -126,7 +151,7 @@ def load_after_action_reports(cfg: AppConfig) -> pd.DataFrame:
     return _cached_after_action_reports(str(cfg.paths.duckdb_path), _db_stamp(cfg)).copy()
 
 
-@_cache_data(ttl=300, show_spinner=False)
+@_cache_data(show_spinner=False)
 def _cached_active_setups(db_path_str: str, meta_path_str: str, _stamp: tuple) -> pd.DataFrame:
     with connect_db(Path(db_path_str), read_only=True) as conn:
         df = conn.execute(
@@ -168,8 +193,13 @@ def load_recent_poll_runs(cfg: AppConfig, limit: int = 10) -> pd.DataFrame:
         ).df()
 
 
-@_cache_data(ttl=300, show_spinner=False)
-def _cached_ticker_table(meta_path_str: str, daily_glob: str, _stamp: tuple) -> pd.DataFrame:
+@_cache_data(show_spinner=False)
+def _cached_summary_parquet(summary_path_str: str, _stamp: tuple) -> pd.DataFrame:
+    return pd.read_parquet(summary_path_str)
+
+
+@_cache_data(show_spinner=False)
+def _cached_ticker_table_fallback(meta_path_str: str, daily_glob: str, _stamp: tuple) -> pd.DataFrame:
     sql = f"""
     WITH ranked AS (
         SELECT
@@ -243,29 +273,74 @@ def _cached_ticker_table(meta_path_str: str, daily_glob: str, _stamp: tuple) -> 
 
 
 def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
-    """Cached DuckDB summary table of all tickers with latest price, 1d %, RVOL, and company info."""
+    """Fast ticker summary table — reads pre-materialized ticker_summary.parquet (~15 ms)."""
+    if cfg.paths.summary_parquet.is_file():
+        return _cached_summary_parquet(
+            str(cfg.paths.summary_parquet),
+            _file_stamp([cfg.paths.summary_parquet]),
+        ).copy()
     if not cfg.paths.meta_parquet.is_file():
         return pd.DataFrame()
     if not cfg.paths.has_daily_data():
         return load_ticker_meta(cfg)
-    return _cached_ticker_table(
+    return _cached_ticker_table_fallback(
         str(cfg.paths.meta_parquet),
         cfg.paths.daily_parquet_glob,
         _curated_stamp(cfg),
     ).copy()
 
 
-def load_ticker_daily_indicators(cfg: AppConfig, ticker: str) -> pd.DataFrame:
-    if not cfg.paths.has_daily_data():
-        return pd.DataFrame()
+@_cache_data(show_spinner=False, max_entries=128)
+def _cached_ticker_daily_indicators(
+    parquet_source: str,
+    ticker: str,
+    ind_cfg_items: tuple,
+    _stamp: tuple,
+) -> pd.DataFrame:
     with duckdb.connect(":memory:") as conn:
         df = conn.execute(
-            f"SELECT * FROM read_parquet('{cfg.paths.daily_parquet_glob}') WHERE ticker = ? ORDER BY date",
+            f"SELECT * FROM read_parquet('{parquet_source}') WHERE ticker = ? ORDER BY date",
             [ticker],
         ).df()
     if df.empty:
         return df
-    return compute_all_indicators(df, cfg.indicators)
+    # Reconstruct plain dict for compute_all_indicators
+    cfg_dict = {k: dict(v) if isinstance(v, tuple) else v for k, v in ind_cfg_items}
+    return compute_all_indicators(df, cfg_dict)
+
+
+def _freeze_cfg(d: dict[str, Any]) -> tuple:
+    items = []
+    for k, v in sorted(d.items()):
+        items.append((k, _freeze_cfg(v) if isinstance(v, dict) else v))
+    return tuple(items)
+
+
+def load_ticker_daily_indicators(cfg: AppConfig, ticker: str) -> pd.DataFrame:
+    """Load daily bars + Derek Banas indicators for one ticker using market shard pruning + cache."""
+    if not cfg.paths.has_daily_data():
+        return pd.DataFrame()
+
+    # Prune directly to the ticker's market shard when known
+    parquet_source = cfg.paths.daily_parquet_glob
+    stamp_paths: list[Path] = sorted(cfg.paths.daily_dir.glob("*.parquet"))
+    meta = load_ticker_meta(cfg)
+    if not meta.empty:
+        match = meta.loc[meta["ticker"] == ticker, "market"]
+        if not match.empty:
+            raw_mkt = match.iloc[0]
+            shard_name = _safe_shard_name("" if pd.isna(raw_mkt) else str(raw_mkt))
+            shard_path = cfg.paths.daily_dir / f"{shard_name}.parquet"
+            if shard_path.is_file():
+                parquet_source = str(shard_path)
+                stamp_paths = [shard_path]
+
+    return _cached_ticker_daily_indicators(
+        parquet_source,
+        ticker,
+        _freeze_cfg(cfg.indicators),
+        _file_stamp(stamp_paths),
+    ).copy()
 
 
 def load_ticker_intraday_5m(cfg: AppConfig, ticker: str, max_months: int = 2) -> pd.DataFrame:

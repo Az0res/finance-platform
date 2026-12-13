@@ -53,6 +53,10 @@ def test_incremental_ingest_and_gbp_normalization(tmp_path: Path) -> None:
 
     assert "NA" in set(daily["ticker"])
     assert "NA" in set(meta["ticker"])
+    assert cfg.paths.summary_parquet.is_file()
+    summary = pd.read_parquet(cfg.paths.summary_parquet)
+    assert len(summary) == 13
+    assert {"market_cap_fmt", "yahoo_url", "rvol", "change_1d_pct"} <= set(summary.columns)
 
     rr_raw = pd.read_csv(cfg.paths.raw_data_dir / "RR.L.csv")
     rr_cur = daily[daily["ticker"] == "RR.L"]

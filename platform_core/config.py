@@ -30,6 +30,7 @@ class Paths:
     raw_dir: Path
     lists_dir: Path
     analytics_dir: Path
+    backup_dir: Path | None = None
 
     @property
     def raw_data_dir(self) -> Path:
@@ -61,6 +62,10 @@ class Paths:
     @property
     def meta_parquet(self) -> Path:
         return self.curated_dir / "ticker_meta.parquet"
+
+    @property
+    def summary_parquet(self) -> Path:
+        return self.curated_dir / "ticker_summary.parquet"
 
     @property
     def duckdb_path(self) -> Path:
@@ -125,12 +130,15 @@ def load_config(
     resolved_analytics = analytics_dir or _resolve_path(
         os.environ.get("FINANCE_ANALYTICS_DIR", "sample_data/analytics"), PROJECT_ROOT
     )
+    raw_backup = os.environ.get("FINANCE_BACKUP_DIR", "").strip()
+    resolved_backup = _resolve_path(raw_backup, PROJECT_ROOT) if raw_backup else None
 
     return AppConfig(
         paths=Paths(
             raw_dir=resolved_raw,
             lists_dir=resolved_lists,
             analytics_dir=resolved_analytics,
+            backup_dir=resolved_backup,
         ),
         raw=raw_cfg,
     )

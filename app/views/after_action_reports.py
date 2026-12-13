@@ -76,7 +76,7 @@ def render(cfg: AppConfig) -> None:
     if not kpi_df.empty:
         st.dataframe(kpi_df, use_container_width=True, hide_index=True)
 
-    # Full table
+    # Full table (capped to most recent 500 rows for fast browser rendering)
     st.subheader("Completed Signals")
     display_cols = [
         "ticker",
@@ -95,17 +95,45 @@ def render(cfg: AppConfig) -> None:
         "holding_hours",
         "is_historical_prefill",
     ]
-    st.dataframe(df[[c for c in display_cols if c in df.columns]], use_container_width=True, hide_index=True)
+    shown = df.head(500).reset_index(drop=True)
+    if len(df) > len(shown):
+        st.caption(f"Showing the {len(shown)} most recent closed signals out of {len(df):,} matching filters.")
+    event = st.dataframe(
+        shown[[c for c in display_cols if c in shown.columns]],
+        use_container_width=True,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+    )
 
-    # Quick jump into Signal Detail
+    # Quick jump into Signal Detail (O(1) label map; supports row click or dropdown)
+    sel_rows = event.selection.rows if event and hasattr(event, "selection") else []
+    top_pick_df = shown.head(200)
+    label_map = {
+        str(r["signal_id"]): (
+            f"{r['ticker']} | {str(r['triggered_at'])[:10]} | "
+            f"{float(r['return_pct']):+.2f}% ({r['exit_reason']})"
+        )
+        for _, r in top_pick_df.iterrows()
+    }
+    pick_options = list(label_map.keys())
+    default_idx = 0
+    if sel_rows:
+        clicked_id = str(shown.iloc[sel_rows[0]]["signal_id"])
+        if clicked_id not in label_map:
+            r = shown.iloc[sel_rows[0]]
+            label_map[clicked_id] = (
+                f"{r['ticker']} | {str(r['triggered_at'])[:10]} | "
+                f"{float(r['return_pct']):+.2f}% ({r['exit_reason']})"
+            )
+            pick_options.insert(0, clicked_id)
+        default_idx = pick_options.index(clicked_id)
+
     pick = st.selectbox(
-        "Open a closed signal in Signal Detail",
-        options=df["signal_id"].tolist(),
-        format_func=lambda sid: (
-            f"{df.loc[df['signal_id']==sid, 'ticker'].iloc[0]} | "
-            f"{str(df.loc[df['signal_id']==sid, 'triggered_at'].iloc[0])[:10]} | "
-            f"{float(df.loc[df['signal_id']==sid, 'return_pct'].iloc[0]):+.2f}% ({df.loc[df['signal_id']==sid, 'exit_reason'].iloc[0]})"
-        ),
+        "Open a closed signal in Signal Detail (click a table row or pick from recent 200)",
+        options=pick_options,
+        index=default_idx,
+        format_func=lambda sid: label_map.get(sid, sid),
     )
     if st.button("🔍 Open Selected Signal Detail"):
         st.session_state["selected_signal_id"] = pick

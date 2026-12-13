@@ -9,7 +9,6 @@ from app.ui_components import (
     parse_json_safe,
     rank_label,
     render_ai_research_panel,
-    render_notebook_download_button,
     render_yahoo_finance_button,
 )
 from platform_core.config import AppConfig
@@ -138,17 +137,20 @@ def render(cfg: AppConfig) -> None:
                     st.rerun()
                 with a2:
                     render_yahoo_finance_button(sig["ticker"])
-                with a3:
-                    render_notebook_download_button(
-                        ticker=sig["ticker"],
-                        signal=sig,
-                        key=f"nb_sugg_{sig['signal_id']}",
-                    )
+                ai_open_id = st.session_state.get("sugg_ai_open_id")
+                is_ai_open = ai_open_id == sig["signal_id"]
+                if a3.button(
+                    "✖ Close AI Research" if is_ai_open else "🤖 AI Research",
+                    key=f"toggle_ai_{sig['signal_id']}",
+                ):
+                    st.session_state["sugg_ai_open_id"] = None if is_ai_open else sig["signal_id"]
+                    st.rerun()
 
-                with st.expander(f"🤖 Ad-hoc AI Research & Sentiment for {sig['ticker']}"):
-                    render_ai_research_panel(
-                        ticker=sig["ticker"],
-                        cfg=cfg,
-                        signal_id=sig["signal_id"],
-                        key_prefix=f"sugg_{sig['signal_id']}",
-                    )
+                if is_ai_open:
+                    with st.container(border=True):
+                        render_ai_research_panel(
+                            ticker=sig["ticker"],
+                            cfg=cfg,
+                            signal_id=sig["signal_id"],
+                            key_prefix=f"sugg_{sig['signal_id']}",
+                        )

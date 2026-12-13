@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import shutil
+import tempfile
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from platform_core.config import load_config
+from platform_core.config import AppConfig, load_config
+from platform_core.db import connect_db
 from platform_core.engine import run_daily_scan
 from platform_core.ingest import run_incremental_ingest
 from platform_core.live_poll import run_intraday_poll
@@ -21,11 +26,52 @@ from platform_core.live_poll import run_intraday_poll
 log = logging.getLogger("platform.worker")
 
 
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dst.parent, prefix=f".{dst.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        shutil.copy2(src, tmp_path)
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def mirror_analytics_to_backup(cfg: AppConfig) -> None:
+    """Mirror local Pi analytics store (DuckDB + curated Parquet) to NAS backup folder if configured."""
+    backup_dir = cfg.paths.backup_dir
+    if backup_dir is None or backup_dir.resolve() == cfg.paths.analytics_dir.resolve():
+        return
+    if not backup_dir.parent.is_dir():
+        log.warning("Backup parent folder missing (%s); skipping NAS mirror", backup_dir.parent)
+        return
+
+    # Checkpoint WAL so platform.duckdb is self-contained before copying
+    if cfg.paths.duckdb_path.is_file():
+        with connect_db(cfg.paths.duckdb_path) as conn:
+            conn.execute("CHECKPOINT")
+        _atomic_copy_file(cfg.paths.duckdb_path, backup_dir / "platform.duckdb")
+
+    curated_dst = backup_dir / "curated"
+    for p in [cfg.paths.meta_parquet, cfg.paths.summary_parquet]:
+        if p.is_file():
+            _atomic_copy_file(p, curated_dst / p.name)
+    if cfg.paths.daily_dir.is_dir():
+        for shard in sorted(cfg.paths.daily_dir.glob("*.parquet")):
+            _atomic_copy_file(shard, curated_dst / "daily_bars" / shard.name)
+
+    log.info("Mirrored local analytics store to %s", backup_dir)
+
+
 def job_daily_batch() -> None:
     cfg = load_config()
     log.info("Starting scheduled daily batch...")
     ingest_stats = run_incremental_ingest(cfg)
     scan_stats = run_daily_scan(cfg)
+    mirror_analytics_to_backup(cfg)
     log.info("Scheduled daily batch finished: ingest=%s scan=%s", ingest_stats, scan_stats)
 
 

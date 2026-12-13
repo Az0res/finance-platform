@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import quote
 
+import duckdb
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -369,6 +371,88 @@ def _rewrite_market_shard(
         raise
 
 
+def build_ticker_summary(cfg: AppConfig) -> int:
+    """Pre-aggregate latest price, 1d %, RVOL, and company info into curated/ticker_summary.parquet.
+
+    Allows Ticker Explorer to load ~9,100 rows in ~15 ms instead of scanning 6M+ daily rows.
+    """
+    if not cfg.paths.meta_parquet.is_file() or not cfg.paths.has_daily_data():
+        return 0
+
+    sql = f"""
+    WITH ranked AS (
+        SELECT
+            ticker,
+            date::DATE AS date,
+            close,
+            volume,
+            dollar_volume,
+            ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY date DESC) AS rn
+        FROM read_parquet('{cfg.paths.daily_parquet_glob}')
+    ),
+    latest AS (
+        SELECT
+            ticker,
+            MAX(CASE WHEN rn = 1 THEN date END) AS latest_date,
+            MAX(CASE WHEN rn = 1 THEN close END) AS latest_close,
+            MAX(CASE WHEN rn = 2 THEN close END) AS prev_close,
+            MAX(CASE WHEN rn = 1 THEN volume END) AS latest_volume,
+            AVG(CASE WHEN rn BETWEEN 2 AND 21 THEN volume END) AS avg_vol_20d,
+            MEDIAN(CASE WHEN rn <= 20 THEN dollar_volume END) AS median_dollar_vol_20d
+        FROM ranked
+        WHERE rn <= 21
+        GROUP BY ticker
+    )
+    SELECT
+        m.ticker,
+        COALESCE(m.name, m.short_name, m.ticker) AS name,
+        m.market,
+        m.exchange,
+        m.currency,
+        m.market_cap_tier,
+        m.market_cap,
+        m.float_shares,
+        m.short_percent_of_float,
+        m.sector,
+        m.industry,
+        l.latest_date,
+        l.latest_close,
+        CASE
+            WHEN l.prev_close > 0 THEN ROUND(((l.latest_close / l.prev_close) - 1.0) * 100.0, 2)
+            ELSE NULL
+        END AS change_1d_pct,
+        CASE
+            WHEN l.avg_vol_20d > 0 THEN ROUND(l.latest_volume / l.avg_vol_20d, 2)
+            ELSE NULL
+        END AS rvol,
+        l.median_dollar_vol_20d
+    FROM read_parquet('{cfg.paths.meta_parquet}') m
+    LEFT JOIN latest l ON m.ticker = l.ticker
+    ORDER BY m.ticker
+    """
+    with duckdb.connect(":memory:") as mem:
+        df = mem.execute(sql).df()
+
+    if not df.empty:
+        def _fmt_mc(v):
+            if v is None or v != v:
+                return "n/a"
+            f = float(v)
+            if f >= 1e9:
+                return f"{f / 1e9:.2f}B"
+            if f >= 1e6:
+                return f"{f / 1e6:.0f}M"
+            return f"{f:,.0f}"
+
+        df["market_cap_fmt"] = df["market_cap"].map(_fmt_mc)
+        df["short_pct_display"] = (df["short_percent_of_float"] * 100.0).round(1)
+        df["yahoo_url"] = [f"https://finance.yahoo.com/quote/{quote(str(t), safe='')}" for t in df["ticker"]]
+
+    _atomic_write_parquet(df, cfg.paths.summary_parquet)
+    log.info("Wrote ticker_summary.parquet (%d rows)", len(df))
+    return len(df)
+
+
 def run_incremental_ingest(
     cfg: AppConfig,
     full_rebuild: bool = False,
@@ -433,6 +517,8 @@ def run_incremental_ingest(
         removed_tickers = sorted(set(stored_state) - set(all_csvs)) if tickers_filter is None else []
 
         if not changed_tickers and not removed_tickers and cfg.paths.has_daily_data():
+            if not cfg.paths.summary_parquet.is_file():
+                build_ticker_summary(cfg)
             row_count, tk_count = conn.execute(
                 f"SELECT COUNT(*), COUNT(DISTINCT ticker) FROM read_parquet('{cfg.paths.daily_parquet_glob}')"
             ).fetchone()
@@ -499,6 +585,7 @@ def run_incremental_ingest(
             )
 
         if cfg.paths.has_daily_data():
+            build_ticker_summary(cfg)
             total_rows, total_tickers = conn.execute(
                 f"SELECT COUNT(*), COUNT(DISTINCT ticker) FROM read_parquet('{cfg.paths.daily_parquet_glob}')"
             ).fetchone()
