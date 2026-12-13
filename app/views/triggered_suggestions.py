@@ -123,12 +123,16 @@ def render(cfg: AppConfig) -> None:
                 st.markdown(f"**Setup Context:** {sig.get('setup_rationale') or '—'}")
 
                 if plan:
-                    st.caption(
-                        f"Exit Plan — Init Stop: `{plan.get('initial_stop_price')}` | "
-                        f"Scale-Out (+{float(plan.get('scale_out_target_pct', 0.15)):.0%}): `{plan.get('scale_out_target_price')}` | "
-                        f"Momentum Fail: `{plan.get('momentum_fail_indicator')}` | "
-                        f"Max Hold: `{plan.get('max_holding_trading_days')}d`"
-                    )
+                    parts = [f"Init Stop: `{plan.get('initial_stop_price')}`"]
+                    if float(plan.get("scale_out_fraction", 0.0) or 0.0) > 0:
+                        parts.append(
+                            f"Scale-Out (+{float(plan.get('scale_out_target_pct', 0.10)):.0%}): `{plan.get('scale_out_target_price')}`"
+                        )
+                    mom = str(plan.get("momentum_fail_indicator", "none"))
+                    if mom.lower() not in {"none", "off", ""}:
+                        parts.append(f"Momentum Fail: `{mom}`")
+                    parts.append(f"Max Hold: `{plan.get('max_holding_trading_days')}d`")
+                    st.caption("Exit Plan — " + " | ".join(parts))
 
                 a1, a2, a3, _ = st.columns([1.3, 1.4, 1.5, 2.2])
                 if a1.button("🔍 Inspect Signal", key=f"inspect_{sig['signal_id']}"):

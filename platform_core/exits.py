@@ -97,7 +97,13 @@ def simulate_exit_over_bars(
     mom_ind = str(plan["momentum_fail_indicator"])
     max_days = int(plan["max_holding_trading_days"])
 
-    mom_col = "kijun_sen" if mom_ind == "kijun" else "bb_mid"
+    mom_ind_clean = mom_ind.strip().lower()
+    if mom_ind_clean in {"none", "off", ""}:
+        mom_col = None
+    elif mom_ind_clean == "kijun":
+        mom_col = "kijun_sen"
+    else:
+        mom_col = "bb_mid"
 
     stop_price = float(plan["initial_stop_price"])
     peak_price = entry_price
@@ -151,23 +157,24 @@ def simulate_exit_over_bars(
             pct_trail = peak_price * (1.0 - max_stop_pct) if max_stop_pct > 0 else 0.0
             stop_price = max(stop_price, atr_trail, pct_trail)
 
-        # Check momentum-failure exit on daily close (after at least 1 full bar held)
-        mom_val = bar.get(mom_col)
-        if idx >= 2 and pd.notna(mom_val) and bar_close < float(mom_val):
-            rem_ret = (bar_close / entry_price) - 1.0
-            total_ret = (scale_frac * scaled_return + (1.0 - scale_frac) * rem_ret) if scaled_out else rem_ret
-            reason = f"scale_out+momentum_failure({mom_ind})" if scaled_out else f"momentum_failure({mom_ind})"
-            hours = max((bar_dt - entry_at).total_seconds() / 3600.0, 24.0 * idx)
-            return ExitOutcome(
-                exit_at=bar_dt,
-                exit_price=round(bar_close, 6),
-                exit_reason=reason,
-                return_pct=round(total_ret * 100.0, 3),
-                holding_hours=round(hours, 1),
-                mfe_pct=round(mfe_pct * 100.0, 3),
-                mae_pct=round(mae_pct * 100.0, 3),
-                scaled_out=scaled_out,
-            )
+        # Check momentum-failure exit on daily close (optional; disabled when momentum_fail_indicator='none')
+        if mom_col is not None:
+            mom_val = bar.get(mom_col)
+            if idx >= 2 and pd.notna(mom_val) and bar_close < float(mom_val):
+                rem_ret = (bar_close / entry_price) - 1.0
+                total_ret = (scale_frac * scaled_return + (1.0 - scale_frac) * rem_ret) if scaled_out else rem_ret
+                reason = f"scale_out+momentum_failure({mom_ind})" if scaled_out else f"momentum_failure({mom_ind})"
+                hours = max((bar_dt - entry_at).total_seconds() / 3600.0, 24.0 * idx)
+                return ExitOutcome(
+                    exit_at=bar_dt,
+                    exit_price=round(bar_close, 6),
+                    exit_reason=reason,
+                    return_pct=round(total_ret * 100.0, 3),
+                    holding_hours=round(hours, 1),
+                    mfe_pct=round(mfe_pct * 100.0, 3),
+                    mae_pct=round(mae_pct * 100.0, 3),
+                    scaled_out=scaled_out,
+                )
 
         # Check max holding window
         if idx >= max_days:

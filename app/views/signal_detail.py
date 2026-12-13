@@ -128,12 +128,26 @@ def render(cfg: AppConfig) -> None:
             st.markdown("#### Exit Plan & Outcome")
             plan = parse_json_safe(sig.get("exit_plan_json"))
             if plan:
+                scale_frac = float(plan.get("scale_out_fraction", 0.0) or 0.0)
+                scale_line = (
+                    f"- **Scale-Out Target:** `{plan.get('scale_out_target_price')}` "
+                    f"(`+{float(plan.get('scale_out_target_pct', 0.10)):.0%}`, sell `{scale_frac:.0%}`)\n"
+                    if scale_frac > 0
+                    else "- **Scale-Out:** Disabled (let winners run on trailing stop)\n"
+                )
+                mom_ind = str(plan.get("momentum_fail_indicator", "none"))
+                mom_line = (
+                    f"- **Momentum Failure Guard:** daily close below `{mom_ind}`\n"
+                    if mom_ind.lower() not in {"none", "off", ""}
+                    else "- **Momentum Failure Guard:** Disabled (avoid early chop-outs)\n"
+                )
+                cap_pct = float(plan.get("max_stop_loss_pct", 0.0) or 0.0)
+                cap_note = f", max `{cap_pct:.0%}` cap" if cap_pct > 0 else ""
                 st.markdown(
                     f"- **Initial Trailing Stop:** `{plan.get('initial_stop_price')}` "
-                    f"(`{plan.get('trailing_stop_atr_mult')}× ATR`)\n"
-                    f"- **Scale-Out Target:** `{plan.get('scale_out_target_price')}` "
-                    f"(`+{float(plan.get('scale_out_target_pct', 0.15)):.0%}`, sell `{float(plan.get('scale_out_fraction', 0.5)):.0%}`)\n"
-                    f"- **Momentum Failure Guard:** daily close below `{plan.get('momentum_fail_indicator')}`\n"
+                    f"(`{plan.get('trailing_stop_atr_mult')}× ATR`{cap_note})\n"
+                    f"{scale_line}"
+                    f"{mom_line}"
                     f"- **Max Holding Window:** `{plan.get('max_holding_trading_days')}` trading days"
                 )
             if aa_row:

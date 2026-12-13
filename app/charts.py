@@ -197,7 +197,7 @@ def build_price_chart(
                     row=1,
                     col=1,
                 )
-            if plan.get("scale_out_target_price"):
+            if plan.get("scale_out_target_price") and float(plan.get("scale_out_fraction", 0.0) or 0.0) > 0:
                 fig.add_hline(
                     y=float(plan["scale_out_target_price"]),
                     line_dash="dot",

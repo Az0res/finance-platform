@@ -227,15 +227,27 @@ Outside reading:
         st.divider()
         st.subheader("Active Automatic Exit Guards (Live Config)")
         ex = cfg.exits
+        sf = float(ex.get("scale_out_fraction", 0.0) or 0.0)
+        scale_desc = (
+            f"Books `{sf:.0%}` profit at `+{float(ex.get('scale_out_target_pct', 0.10)):.0%}`, then protects breakeven and tightens the remaining stop to `{ex.get('post_scale_trailing_atr_mult', 1.5)}× ATR`."
+            if sf > 0
+            else "Disabled in v1.2 — empirical 1,638-trade testing showed letting fat-tail momentum winners run on the trailing stop outperforms early partial scale-outs."
+        )
+        mom_ind = str(ex.get("momentum_fail_indicator", "none"))
+        mom_desc = (
+            f"After Day 1, exits if daily close falls below `{mom_ind}`."
+            if mom_ind.lower() not in {"none", "off", ""}
+            else "Disabled in v1.2 — avoids getting chopped out on brief pullbacks inside multi-week runners."
+        )
         st.markdown(
             f"""
-Once a signal triggers, the exit simulator tracks four configurable guards from `config/default.yaml`
+Once a signal triggers, the exit simulator tracks configurable guards from `config/default.yaml`
 (conservatively checking stop-loss before take-profit if both hit on the same bar):
 
-1. **Capped ATR Trailing Stop:** Starts at `max(entry - {ex.get('trailing_stop_atr_mult', 1.75)}× ATR, entry × (1 - {float(ex.get('max_stop_loss_pct', 0.07)):.0%}))` and ratchets upward with every new high (hard `{float(ex.get('max_stop_loss_pct', 0.07)):.0%}` stop cap prevents wide-ATR stocks from taking `-12%` to `-16%` hits).
-2. **Tiered Scale-Out on the Way Up:** Books `{float(ex.get('scale_out_fraction', 0.5)):.0%}` profit at `+{float(ex.get('scale_out_target_pct', 0.15)):.0%}`, then protects breakeven and tightens the remaining stop to `{ex.get('post_scale_trailing_atr_mult', 1.25)}× ATR` so runners can keep running without giving back gains.
-3. **Momentum-Failure Guard:** After Day 1, exits if daily close falls below `{ex.get('momentum_fail_indicator', 'kijun')}`.
-4. **Max Holding Window:** Time-exits after `{ex.get('max_holding_trading_days', 7)}` trading days to prevent capital from sitting stagnant in fading hype.
+1. **Capped ATR Trailing Stop:** Starts at `max(entry - {ex.get('trailing_stop_atr_mult', 2.5)}× ATR, entry × (1 - {float(ex.get('max_stop_loss_pct', 0.06)):.0%}))` and ratchets upward with every new high (hard `{float(ex.get('max_stop_loss_pct', 0.06)):.0%}` stop cap prevents wide-ATR stocks from taking `-12%` to `-16%` hits).
+2. **Tiered Scale-Out:** {scale_desc}
+3. **Momentum-Failure Guard:** {mom_desc}
+4. **Max Holding Window:** Time-exits after `{ex.get('max_holding_trading_days', 15)}` trading days so trends have room to develop without stalling capital indefinitely.
 """
         )
 
