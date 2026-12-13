@@ -56,7 +56,7 @@ def mirror_analytics_to_backup(cfg: AppConfig) -> None:
         _atomic_copy_file(cfg.paths.duckdb_path, backup_dir / "platform.duckdb")
 
     curated_dst = backup_dir / "curated"
-    for p in [cfg.paths.meta_parquet, cfg.paths.summary_parquet]:
+    for p in [cfg.paths.meta_parquet, cfg.paths.summary_parquet, cfg.paths.meme_rockets_parquet]:
         if p.is_file():
             _atomic_copy_file(p, curated_dst / p.name)
     if cfg.paths.daily_dir.is_dir():

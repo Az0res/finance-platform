@@ -147,9 +147,12 @@ def run_intraday_poll(
             )
             for r in setup_rows
         ]
-        # Bound live Yahoo 5m requests per 15-min poll to avoid rate limits
+        # Bound live Yahoo 5m requests per 15-min poll to avoid rate limits.
+        # Prioritize time-sensitive Day-2 meme_ignition_breakout setups first, then newest setups.
         max_poll = int(cfg.schedule.get("max_poll_tickers", 40))
-        setups.sort(key=lambda s: s.detected_at, reverse=True)
+        setups.sort(
+            key=lambda s: (0 if s.strategy_id == "meme_ignition_breakout" else 1, -s.detected_at.timestamp()),
+        )
         tickers: list[str] = []
         seen: set[str] = set()
         for s in setups:
@@ -247,7 +250,7 @@ def run_intraday_poll(
                     exit_plan = build_exit_plan(
                         trig.entry_price,
                         ind_df.iloc[-1].get("atr_14"),
-                        cfg.exits,
+                        cfg.exit_config_for(strat.strategy_id),
                     )
                     conn.execute(
                         """

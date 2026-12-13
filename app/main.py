@@ -59,9 +59,11 @@ if show_debug:
 
 nav = st.navigation(pages)
 
-# Handle programmatic jump to Signal Detail from Suggestions / After-Action buttons
+# Handle programmatic page jumps from Suggestions / After-Action / Meme Rockets buttons
 target = st.session_state.pop("navigate_to", None)
 if target == "signal_detail":
     st.switch_page(pages[1])
+elif target == "explorer":
+    st.switch_page(pages[3])
 
 nav.run()

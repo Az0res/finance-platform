@@ -49,6 +49,12 @@ def render(cfg: AppConfig) -> None:
     sig = signals[signals["signal_id"] == sel_id].iloc[0].to_dict()
     ticker = sig["ticker"]
 
+    if sig["strategy_id"] == "meme_ignition_breakout":
+        st.warning(
+            "🚀 **MEME IGNITION (High-Risk / Small-Size Lottery Profile):** "
+            "Micro/small-cap volume explosion with wider `-15%` stop cap and high-target scale-outs (+50% / +150%)."
+        )
+
     # Check if an after-action report exists for this signal
     reports = load_after_action_reports(cfg)
     aa_row = None
@@ -128,13 +134,21 @@ def render(cfg: AppConfig) -> None:
             st.markdown("#### Exit Plan & Outcome")
             plan = parse_json_safe(sig.get("exit_plan_json"))
             if plan:
+                tiers = plan.get("scale_out_tiers") or []
                 scale_frac = float(plan.get("scale_out_fraction", 0.0) or 0.0)
-                scale_line = (
-                    f"- **Scale-Out Target:** `{plan.get('scale_out_target_price')}` "
-                    f"(`+{float(plan.get('scale_out_target_pct', 0.10)):.0%}`, sell `{scale_frac:.0%}`)\n"
-                    if scale_frac > 0
-                    else "- **Scale-Out:** Disabled (let winners run on trailing stop)\n"
-                )
+                if tiers:
+                    tier_lines = ", ".join(
+                        f"**+{float(t['target_pct']):.0%}** (`{float(t['fraction']):.0%}` @ `{t['target_price']}`)"
+                        for t in tiers
+                    )
+                    scale_line = f"- **Tiered Scale-Out:** {tier_lines} (then trail runner at `{plan.get('post_scale_trailing_atr_mult')}× ATR`)\n"
+                elif scale_frac > 0:
+                    scale_line = (
+                        f"- **Scale-Out Target:** `{plan.get('scale_out_target_price')}` "
+                        f"(`+{float(plan.get('scale_out_target_pct', 0.10)):.0%}`, sell `{scale_frac:.0%}`)\n"
+                    )
+                else:
+                    scale_line = "- **Scale-Out:** Disabled (let winners run on trailing stop)\n"
                 mom_ind = str(plan.get("momentum_fail_indicator", "none"))
                 mom_line = (
                     f"- **Momentum Failure Guard:** daily close below `{mom_ind}`\n"

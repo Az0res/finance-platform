@@ -45,6 +45,7 @@ strategies:
   enabled:
     - squeeze_accumulation_breakout
     - post_surge_pullback
+    - meme_ignition_breakout
 
 exits:
   trailing_stop_atr_mult: 2.5
@@ -54,6 +55,20 @@ exits:
   post_scale_trailing_atr_mult: 1.5
   momentum_fail_indicator: "none"
   max_holding_trading_days: 15
+
+# Optional per-strategy exit overrides (merged on top of `exits`)
+strategy_exits:
+  meme_ignition_breakout:
+    trailing_stop_atr_mult: 2.5
+    max_stop_loss_pct: 0.15
+    # High-target tiered scale-outs ("sell on the way up"):
+    # 33% at +50% (move stop to breakeven), 33% at +150%, trail final 34% with 3.0x ATR
+    scale_out_tiers:
+      - [0.50, 0.33]
+      - [1.50, 0.33]
+    post_scale_trailing_atr_mult: 3.0
+    momentum_fail_indicator: "none"
+    max_holding_trading_days: 15
 
 schedule:
   timezone: "Europe/Berlin"

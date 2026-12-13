@@ -18,7 +18,7 @@ from platform_core.exits import build_exit_plan, update_open_signals
 from platform_core.indicators import compute_all_indicators
 from platform_core.strategies.base import SetupCandidate, make_signal_id, score_and_rank
 from platform_core.strategies.registry import get_enabled_strategies
-from platform_core.universe import get_eligible_universe
+from platform_core.universe import get_eligible_universe, get_meme_ignition_universe
 
 log = logging.getLogger("platform.engine")
 
@@ -101,9 +101,21 @@ def run_daily_scan(cfg: AppConfig, as_of_date: date | None = None) -> ScanStats:
         )
 
     try:
-        eligible = get_eligible_universe(cfg, as_of_date=as_of_date)
         strategies = get_enabled_strategies(cfg)
-        if eligible.empty or not strategies:
+        std_strats = [s for s in strategies if s.universe_mode == "standard"]
+        meme_strats = [s for s in strategies if s.universe_mode == "meme_ignition"]
+
+        std_df = get_eligible_universe(cfg, as_of_date=as_of_date) if std_strats else pd.DataFrame()
+        meme_df = (
+            get_meme_ignition_universe(cfg, as_of_date=as_of_date, wake_lookback_days=15)
+            if meme_strats
+            else pd.DataFrame()
+        )
+        std_tickers = set(std_df["ticker"].tolist()) if not std_df.empty else set()
+        meme_tickers = set(meme_df["ticker"].tolist()) if not meme_df.empty else set()
+
+        combined_frames = [d for d in (std_df, meme_df) if not d.empty]
+        if not combined_frames or not strategies:
             finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
             with connect_db(cfg.paths.duckdb_path) as conn:
                 conn.execute(
@@ -112,6 +124,7 @@ def run_daily_scan(cfg: AppConfig, as_of_date: date | None = None) -> ScanStats:
                 )
             return ScanStats(run_id, 0, 0, 0, 0)
 
+        eligible = pd.concat(combined_frames, ignore_index=True).drop_duplicates(subset=["ticker"], keep="first")
         meta_map = eligible.set_index("ticker").to_dict("index")
         tickers = eligible["ticker"].tolist()
         date_clause = f"AND date::DATE <= DATE '{as_of_date.isoformat()}'" if as_of_date else ""
@@ -145,7 +158,7 @@ def run_daily_scan(cfg: AppConfig, as_of_date: date | None = None) -> ScanStats:
 
                     for ticker, grp in bars_batch.groupby("ticker", sort=False):
                         t_df = grp.sort_values("date").reset_index(drop=True)
-                        if len(t_df) < 60:
+                        if len(t_df) < 30:
                             continue
                         ind = compute_all_indicators(t_df, cfg.indicators)
                         last = ind.iloc[-1]
@@ -153,13 +166,18 @@ def run_daily_scan(cfg: AppConfig, as_of_date: date | None = None) -> ScanStats:
                         meta = meta_map.get(ticker, {})
 
                         for strat in strategies:
+                            if strat.universe_mode == "standard" and ticker not in std_tickers:
+                                continue
+                            if strat.universe_mode == "meme_ignition" and ticker not in meme_tickers:
+                                continue
                             key = (ticker, strat.strategy_id)
                             setup = active_setups.get(key)
 
                             # Bootstrap: if no active setup was stored yet, look back up to 3 prior bars
                             # so a first-ever scan doesn't miss a setup that armed yesterday and triggered today.
+                            min_hist = 30 if strat.universe_mode == "meme_ignition" else 60
                             if setup is None and key not in open_pairs:
-                                for lookback in range(1, min(4, len(ind) - 60)):
+                                for lookback in range(1, min(4, max(1, len(ind) - min_hist))):
                                     prior_slice = ind.iloc[:-lookback]
                                     boot = strat.detect_setup(ticker, prior_slice, meta)
                                     if boot is not None and bar_dt <= boot.expires_at:
@@ -193,7 +211,7 @@ def run_daily_scan(cfg: AppConfig, as_of_date: date | None = None) -> ScanStats:
                                         exit_plan = build_exit_plan(
                                             trig.entry_price,
                                             last.get("atr_14"),
-                                            cfg.exits,
+                                            cfg.exit_config_for(strat.strategy_id),
                                         )
                                         conn.execute(
                                             """

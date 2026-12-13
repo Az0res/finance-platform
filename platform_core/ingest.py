@@ -37,6 +37,7 @@ import pyarrow.parquet as pq
 
 from platform_core.config import AppConfig, load_config
 from platform_core.db import connect_db, init_db
+from platform_core.meme_rockets import build_meme_rockets_catalog
 
 log = logging.getLogger("platform.ingest")
 
@@ -223,6 +224,18 @@ def build_ticker_meta(cfg: AppConfig) -> pd.DataFrame:
             meta[col] = pd.to_numeric(meta[col], errors="coerce")
         else:
             meta[col] = np.nan
+
+    for col in [
+        "info_date",
+        "quote_type",
+        "short_name",
+        "financial_currency",
+        "country",
+        "sector",
+        "industry",
+    ]:
+        if col not in meta.columns:
+            meta[col] = None
 
     if "currency" not in meta.columns:
         meta["currency"] = None
@@ -519,6 +532,8 @@ def run_incremental_ingest(
         if not changed_tickers and not removed_tickers and cfg.paths.has_daily_data():
             if not cfg.paths.summary_parquet.is_file():
                 build_ticker_summary(cfg)
+            if not cfg.paths.meme_rockets_parquet.is_file():
+                build_meme_rockets_catalog(cfg)
             row_count, tk_count = conn.execute(
                 f"SELECT COUNT(*), COUNT(DISTINCT ticker) FROM read_parquet('{cfg.paths.daily_parquet_glob}')"
             ).fetchone()
@@ -586,6 +601,7 @@ def run_incremental_ingest(
 
         if cfg.paths.has_daily_data():
             build_ticker_summary(cfg)
+            build_meme_rockets_catalog(cfg)
             total_rows, total_tickers = conn.execute(
                 f"SELECT COUNT(*), COUNT(DISTINCT ticker) FROM read_parquet('{cfg.paths.daily_parquet_glob}')"
             ).fetchone()

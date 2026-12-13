@@ -4,9 +4,11 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from app.data_access import load_after_action_reports, load_ticker_table
+from app.data_access import load_after_action_reports, load_meme_rockets, load_ticker_table
+from app.ui_components import format_market_cap, render_yahoo_finance_button, yahoo_finance_url
 from platform_core.backfill import run_historical_backfill
 from platform_core.config import AppConfig
+from platform_core.meme_rockets import build_meme_rockets_catalog
 
 
 def _build_cohort_table(df: pd.DataFrame, group_cols: list[str]) -> pd.DataFrame:
@@ -47,12 +49,122 @@ def _build_cohort_table(df: pd.DataFrame, group_cols: list[str]) -> pd.DataFrame
     return out
 
 
+def _render_meme_rockets_archive(cfg: AppConfig) -> None:
+    st.subheader("🚀 Historical Meme Rockets Archive (>= +100% in 15 Trading Days)")
+    st.caption(
+        "Clean tradable multi-day +100% to +2,500% spikes over the last 2 years "
+        "(reverse-split and zero-volume Yahoo glitches filtered out via >= 500k shares & >= $2M peak volume)."
+    )
+
+    rockets = load_meme_rockets(cfg)
+    if rockets.empty:
+        if st.button("🚀 Build Historical Meme Rockets Catalog Now"):
+            with st.spinner("Scanning curated daily bars for clean >= +100% rockets..."):
+                build_meme_rockets_catalog(cfg)
+            st.rerun()
+        st.info("No historical meme rockets catalog found yet. Click the button above (or run `python -m platform_core.meme_rockets`).")
+        return
+
+    f1, f2, f3, f4 = st.columns([1.8, 1.3, 1.3, 1.3])
+    q = f1.text_input("Search ticker or name", placeholder="e.g. ROLR, BNAI, BYND...", key="mr_q").strip().lower()
+    mkts = sorted(rockets["market"].dropna().unique().tolist())
+    sel_mkts = f2.multiselect("Market", mkts, default=mkts, key="mr_mkt")
+    min_gain = f3.selectbox("Min 15d Gain", [100, 200, 300, 500, 1000], index=0, format_func=lambda g: f">= +{g}%", key="mr_gain")
+    min_short = f4.selectbox("Min Short %", [0, 10, 20], index=0, format_func=lambda s: "All" if s == 0 else f">= {s}%", key="mr_short")
+
+    sub = rockets[
+        rockets["market"].isin(sel_mkts)
+        & (rockets["peak_15d_gain_pct"] >= float(min_gain))
+    ].copy()
+    if min_short > 0:
+        sub = sub[sub["short_percent_of_float"].fillna(0.0) * 100.0 >= float(min_short)]
+    if q:
+        mask = sub["ticker"].str.lower().str.contains(q, na=False) | sub["name"].str.lower().str.contains(q, na=False)
+        sub = sub[mask]
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Clean Rockets Found", f"{len(sub):,}")
+    m2.metric("Median 15d Peak", f"+{sub['peak_15d_gain_pct'].median():.0f}%" if not sub.empty else "—")
+    m3.metric("Biggest 15d Run", f"+{sub['peak_15d_gain_pct'].max():.0f}%" if not sub.empty else "—")
+    m4.metric("Micro-Cap Share", f"{(sub['market_cap_tier'] == 'micro').mean() * 100:.0f}%" if not sub.empty else "—")
+
+    if sub.empty:
+        st.info("No historical rockets match these filters.")
+        return
+
+    shown = sub.head(300).reset_index(drop=True)
+    shown["mc_fmt"] = shown["market_cap"].map(format_market_cap)
+    shown["float_fmt"] = shown["float_shares"].map(format_market_cap)
+    shown["short_pct_disp"] = (shown["short_percent_of_float"] * 100.0).round(1)
+    shown["yahoo_url"] = shown["ticker"].map(yahoo_finance_url)
+
+    cols = [
+        "ticker", "name", "market", "peak_date", "start_price", "peak_price",
+        "peak_15d_gain_pct", "peak_rvol", "mc_fmt", "float_fmt", "short_pct_disp", "yahoo_url",
+    ]
+    ev = st.dataframe(
+        shown[cols],
+        use_container_width=True,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        column_config={
+            "ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "name": st.column_config.TextColumn("Company"),
+            "market": st.column_config.TextColumn("Market", width="small"),
+            "peak_date": st.column_config.DateColumn("Peak Date"),
+            "start_price": st.column_config.NumberColumn("Start", format="%.2f"),
+            "peak_price": st.column_config.NumberColumn("Peak", format="%.2f"),
+            "peak_15d_gain_pct": st.column_config.NumberColumn("15d Gain %", format="+%.0f%%"),
+            "peak_rvol": st.column_config.NumberColumn("Peak RVOL", format="%.1fx"),
+            "mc_fmt": st.column_config.TextColumn("Mkt Cap", width="small"),
+            "float_fmt": st.column_config.TextColumn("Float", width="small"),
+            "short_pct_disp": st.column_config.NumberColumn("Short %", format="%.1f%%"),
+            "yahoo_url": st.column_config.LinkColumn("Yahoo", display_text="Open ↗"),
+        },
+    )
+
+    sel_rows = ev.selection.rows if ev and hasattr(ev, "selection") else []
+    tickers_list = shown["ticker"].tolist()
+    label_map = {
+        r["ticker"]: f"{r['ticker']} (+{r['peak_15d_gain_pct']:.0f}% on {str(r['peak_date'])[:10]})"
+        for _, r in shown.iterrows()
+    }
+    def_idx = sel_rows[0] if sel_rows else 0
+    b1, b2, b3 = st.columns([2.4, 1.5, 1.3])
+    picked = b1.selectbox(
+        "Inspect rocket",
+        options=tickers_list,
+        index=def_idx,
+        label_visibility="collapsed",
+        format_func=lambda t: label_map.get(t, t),
+    )
+    if b2.button("🧭 Open Chart in Explorer", type="primary"):
+        st.session_state["explorer_detail_ticker"] = picked
+        st.session_state["explorer_show_detail"] = True
+        st.session_state["navigate_to"] = "explorer"
+        st.rerun()
+    with b3:
+        render_yahoo_finance_button(picked, label="🔗 Yahoo Finance")
+
+
 def render(cfg: AppConfig) -> None:
     st.title("After-Action Reports")
     st.caption(
         "Automatic hypothetical exit outcomes for completed signals, including win rate vs. average return, "
-        "payoff ratio, MFE/MAE, exit rationale, and cohort breakdowns."
+        "payoff ratio, MFE/MAE, exit rationale, cohort breakdowns, and Historical Meme Rockets."
     )
+
+    page_mode = st.radio(
+        "View",
+        ["📊 Strategy After-Action Reports", "🚀 Historical Meme Rockets Archive (>= +100%)"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="aa_page_mode",
+    )
+    if page_mode.startswith("🚀"):
+        _render_meme_rockets_archive(cfg)
+        return
 
     reports = load_after_action_reports(cfg)
 
@@ -118,6 +230,15 @@ def render(cfg: AppConfig) -> None:
     reports["dvol_bucket"] = reports["median_dollar_vol_20d"].map(_dvol_bucket)
     reports["cap_bucket"] = reports["market_cap"].map(_cap_bucket)
 
+    rockets_df = load_meme_rockets(cfg)
+    rocket_tickers = set(rockets_df["ticker"].tolist()) if not rockets_df.empty else set()
+    reports["tag"] = [
+        "🚀 MEME IGNITION"
+        if sid == "meme_ignition_breakout"
+        else ("🚀 Meme Rocket" if tk in rocket_tickers else "Swing")
+        for sid, tk in zip(reports["strategy_id"], reports["ticker"])
+    ]
+
     # Compute per-strategy profit factor on unfiltered data to unselect weak strategies by default
     all_strats = sorted(reports["strategy_id"].unique().tolist())
     strat_pf = {}
@@ -126,8 +247,8 @@ def render(cfg: AppConfig) -> None:
         gl = abs(float(r[r < 0].sum()))
         gw = float(r[r > 0].sum())
         strat_pf[s] = (gw / gl) if gl > 0 else float("inf")
-    # Default: keep stronger strategy(ies) (PF >= 0.92, or top 1 strategy if all < 0.92) and exclude 'low' rank
-    default_strats = [s for s in all_strats if strat_pf.get(s, 0.0) >= 0.92]
+    # Default: keep stronger strategy(ies) (PF >= 0.92, plus meme_ignition_breakout if present) and exclude 'low' rank
+    default_strats = [s for s in all_strats if strat_pf.get(s, 0.0) >= 0.92 or s == "meme_ignition_breakout"]
     if not default_strats and all_strats:
         best_s = max(all_strats, key=lambda s: strat_pf.get(s, 0.0))
         default_strats = [best_s]
@@ -136,7 +257,12 @@ def render(cfg: AppConfig) -> None:
     default_ranks = [r for r in ("strong", "medium") if r in all_ranks] or all_ranks
     all_markets = sorted(reports["market"].unique().tolist())
     all_tiers = [t for t in ("mid", "small", "micro", "unknown") if t in set(reports["market_cap_tier"])]
-    default_tiers = [t for t in ("mid", "small") if t in all_tiers] or all_tiers
+    # Include micro by default if meme_ignition_breakout is active so Meme Ignition trades aren't hidden
+    default_tiers = (
+        [t for t in ("mid", "small", "micro") if t in all_tiers]
+        if "meme_ignition_breakout" in default_strats
+        else ([t for t in ("mid", "small") if t in all_tiers] or all_tiers)
+    )
     all_reasons = sorted(reports["exit_reason"].unique().tolist())
 
     # Filters (2 clean rows)
@@ -234,6 +360,7 @@ def render(cfg: AppConfig) -> None:
     # Full table (capped to most recent 500 rows for fast browser rendering)
     st.subheader("Completed Signals")
     display_cols = [
+        "tag",
         "ticker",
         "market",
         "market_cap_tier",

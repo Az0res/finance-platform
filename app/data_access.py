@@ -272,6 +272,21 @@ def _cached_ticker_table_fallback(meta_path_str: str, daily_glob: str, _stamp: t
     return df
 
 
+@_cache_data(show_spinner=False)
+def _cached_meme_rockets(rockets_path_str: str, _stamp: tuple) -> pd.DataFrame:
+    return pd.read_parquet(rockets_path_str)
+
+
+def load_meme_rockets(cfg: AppConfig) -> pd.DataFrame:
+    """Load pre-computed clean >= +100% historical Meme Rockets catalog (~5 ms cached)."""
+    if not cfg.paths.meme_rockets_parquet.is_file():
+        return pd.DataFrame()
+    return _cached_meme_rockets(
+        str(cfg.paths.meme_rockets_parquet),
+        _file_stamp([cfg.paths.meme_rockets_parquet]),
+    ).copy()
+
+
 def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
     """Fast ticker summary table — reads pre-materialized ticker_summary.parquet (~15 ms)."""
     if cfg.paths.summary_parquet.is_file():

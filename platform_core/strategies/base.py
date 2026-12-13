@@ -200,6 +200,7 @@ class BaseStrategy(ABC):
     strategy_id: str
     version: str
     trigger_type: str  # breakout | pullback
+    universe_mode: str = "standard"  # standard | meme_ignition
     setup_validity_days: int = 5  # trading days (~calendar days * 1.4)
 
     @abstractmethod

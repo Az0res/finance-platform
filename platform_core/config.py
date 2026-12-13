@@ -68,6 +68,10 @@ class Paths:
         return self.curated_dir / "ticker_summary.parquet"
 
     @property
+    def meme_rockets_parquet(self) -> Path:
+        return self.curated_dir / "meme_rockets.parquet"
+
+    @property
     def duckdb_path(self) -> Path:
         return self.analytics_dir / "platform.duckdb"
 
@@ -96,6 +100,14 @@ class AppConfig:
     @property
     def exits(self) -> dict[str, Any]:
         return self.raw.get("exits", {})
+
+    def exit_config_for(self, strategy_id: str | None = None) -> dict[str, Any]:
+        """Return effective exit config for a strategy (global `exits` merged with `strategy_exits`)."""
+        base = dict(self.exits)
+        if strategy_id:
+            overrides = (self.raw.get("strategy_exits") or {}).get(strategy_id) or {}
+            base.update(overrides)
+        return base
 
     @property
     def schedule(self) -> dict[str, Any]:

@@ -1,9 +1,9 @@
 """Automatic hypothetical exit simulator and After-Action Report writer.
 
-Models four configurable exit guards:
-  1. Trailing stop loss (ATR-based, ratchets upward with peak price)
-  2. Tiered take-profit / scale-out on the way up (partial exit + tightened stop)
-  3. Momentum-failure exit (close below Ichimoku Kijun-sen or Bollinger mid-band)
+Models four configurable exit guards (with optional per-strategy overrides):
+  1. Capped ATR trailing stop loss (ratchets upward with peak price)
+  2. Single- or multi-tier scale-out on the way up (partial exits + breakeven/profit lock)
+  3. Optional momentum-failure exit (close below Ichimoku Kijun-sen or Bollinger mid-band)
   4. Max holding window (time stop after N trading days)
 """
 from __future__ import annotations
@@ -43,29 +43,49 @@ def _to_datetime(val: Any) -> datetime:
     return ts.to_pydatetime()
 
 
+def _parse_scale_out_tiers(exit_cfg: dict[str, Any]) -> list[tuple[float, float]]:
+    """Return sorted list of (target_pct, fraction) pairs."""
+    raw_tiers = exit_cfg.get("scale_out_tiers")
+    if raw_tiers:
+        tiers = [(float(t[0]), float(t[1])) for t in raw_tiers if float(t[0]) > 0 and float(t[1]) > 0]
+        return sorted(tiers, key=lambda x: x[0])
+    frac = float(exit_cfg.get("scale_out_fraction", 0.0) or 0.0)
+    pct = float(exit_cfg.get("scale_out_target_pct", 0.10) or 0.0)
+    if frac > 0 and pct > 0:
+        return [(pct, frac)]
+    return []
+
+
 def build_exit_plan(entry_price: float, entry_atr: float | None, exit_cfg: dict[str, Any]) -> dict[str, Any]:
     """Build a human- and machine-readable exit plan stored on triggered signals."""
     atr = float(entry_atr) if (entry_atr is not None and pd.notna(entry_atr) and float(entry_atr) > 0) else entry_price * 0.04
-    trail_mult = float(exit_cfg.get("trailing_stop_atr_mult", 1.75))
-    max_stop_pct = float(exit_cfg.get("max_stop_loss_pct", 0.07))
-    scale_pct = float(exit_cfg.get("scale_out_target_pct", 0.10))
-    scale_frac = float(exit_cfg.get("scale_out_fraction", 0.50))
-    post_scale_mult = float(exit_cfg.get("post_scale_trailing_atr_mult", 1.25))
-    mom_ind = str(exit_cfg.get("momentum_fail_indicator", "kijun"))
-    max_days = int(exit_cfg.get("max_holding_trading_days", 7))
+    trail_mult = float(exit_cfg.get("trailing_stop_atr_mult", 2.5))
+    max_stop_pct = float(exit_cfg.get("max_stop_loss_pct", 0.06))
+    tiers = _parse_scale_out_tiers(exit_cfg)
+    post_scale_mult = float(exit_cfg.get("post_scale_trailing_atr_mult", 1.5))
+    mom_ind = str(exit_cfg.get("momentum_fail_indicator", "none"))
+    max_days = int(exit_cfg.get("max_holding_trading_days", 15))
 
     atr_stop = entry_price - trail_mult * atr
     pct_stop = entry_price * (1.0 - max_stop_pct) if max_stop_pct > 0 else 0.0
     initial_stop = max(0.01, atr_stop, pct_stop)
-    scale_target = entry_price * (1.0 + scale_pct)
+
+    first_pct = tiers[0][0] if tiers else float(exit_cfg.get("scale_out_target_pct", 0.10))
+    first_frac = tiers[0][1] if tiers else 0.0
+    tiers_info = [
+        {"target_pct": pct, "fraction": frac, "target_price": round(entry_price * (1.0 + pct), 4)}
+        for pct, frac in tiers
+    ]
+
     return {
         "entry_atr": round(atr, 6),
         "initial_stop_price": round(initial_stop, 4),
         "trailing_stop_atr_mult": trail_mult,
         "max_stop_loss_pct": max_stop_pct,
-        "scale_out_target_price": round(scale_target, 4),
-        "scale_out_target_pct": scale_pct,
-        "scale_out_fraction": scale_frac,
+        "scale_out_target_price": round(entry_price * (1.0 + first_pct), 4),
+        "scale_out_target_pct": first_pct,
+        "scale_out_fraction": first_frac,
+        "scale_out_tiers": tiers_info,
         "post_scale_trailing_atr_mult": post_scale_mult,
         "momentum_fail_indicator": mom_ind,
         "max_holding_trading_days": max_days,
@@ -91,8 +111,7 @@ def simulate_exit_over_bars(
     atr = float(plan["entry_atr"])
     trail_mult = float(plan["trailing_stop_atr_mult"])
     max_stop_pct = float(plan["max_stop_loss_pct"])
-    scale_target = float(plan["scale_out_target_price"])
-    scale_frac = float(plan["scale_out_fraction"])
+    tiers = _parse_scale_out_tiers(exit_cfg)
     post_scale_mult = float(plan["post_scale_trailing_atr_mult"])
     mom_ind = str(plan["momentum_fail_indicator"])
     max_days = int(plan["max_holding_trading_days"])
@@ -107,10 +126,22 @@ def simulate_exit_over_bars(
 
     stop_price = float(plan["initial_stop_price"])
     peak_price = entry_price
-    scaled_out = False
-    scaled_return = 0.0
+    remaining_weight = 1.0
+    realized_contrib = 0.0
+    tiers_hit = 0
     mfe_pct = 0.0
     mae_pct = 0.0
+
+    def _blended_return(final_price: float) -> float:
+        rem_ret = (final_price / entry_price) - 1.0
+        return realized_contrib + remaining_weight * rem_ret
+
+    def _reason_with_scale(base_reason: str) -> str:
+        if tiers_hit == 0:
+            return base_reason
+        if len(tiers) > 1:
+            return f"scale_out({tiers_hit})+{base_reason}"
+        return f"scale_out+{base_reason}"
 
     for idx, (_, bar) in enumerate(future_bars.iterrows(), start=1):
         bar_dt = _to_datetime(bar["date"])
@@ -126,71 +157,86 @@ def simulate_exit_over_bars(
         # Conservative ordering: check stop-loss before take-profit on the same bar
         if bar_low <= stop_price:
             fill = min(bar_open, stop_price) if bar_open < stop_price else stop_price
-            rem_ret = (fill / entry_price) - 1.0
-            total_ret = (scale_frac * scaled_return + (1.0 - scale_frac) * rem_ret) if scaled_out else rem_ret
-            reason = "scale_out+trailing_stop" if scaled_out else "trailing_stop"
+            total_ret = _blended_return(fill)
             hours = max((bar_dt - entry_at).total_seconds() / 3600.0, 24.0 * idx)
             return ExitOutcome(
                 exit_at=bar_dt,
                 exit_price=round(fill, 6),
-                exit_reason=reason,
+                exit_reason=_reason_with_scale("trailing_stop"),
                 return_pct=round(total_ret * 100.0, 3),
                 holding_hours=round(hours, 1),
                 mfe_pct=round(mfe_pct * 100.0, 3),
                 mae_pct=round(mae_pct * 100.0, 3),
-                scaled_out=scaled_out,
+                scaled_out=tiers_hit > 0,
             )
 
-        # Check tiered scale-out on the way up
-        if not scaled_out and scale_frac > 0 and bar_high >= scale_target:
-            scaled_out = True
-            scaled_return = (scale_target / entry_price) - 1.0
-            # Tighten stop and protect breakeven on remaining position
-            peak_price = max(peak_price, bar_high)
-            stop_price = max(stop_price, entry_price, peak_price - post_scale_mult * bar_atr)
+        # Check tiered scale-outs on the way up (in ascending target order)
+        while tiers_hit < len(tiers):
+            t_pct, t_frac = tiers[tiers_hit]
+            t_price = entry_price * (1.0 + t_pct)
+            if bar_high >= t_price and remaining_weight > 0:
+                slice_w = min(t_frac, remaining_weight)
+                realized_contrib += slice_w * t_pct
+                remaining_weight = max(0.0, remaining_weight - slice_w)
+                tiers_hit += 1
+                peak_price = max(peak_price, bar_high)
+                # Move stop to breakeven on Tier 1, and protect Tier 1 price on Tier 2+
+                floor_price = entry_price if tiers_hit == 1 else entry_price * (1.0 + tiers[tiers_hit - 2][0])
+                stop_price = max(stop_price, floor_price, peak_price - post_scale_mult * bar_atr)
+                if remaining_weight <= 1e-9:
+                    hours = max((bar_dt - entry_at).total_seconds() / 3600.0, 24.0 * idx)
+                    return ExitOutcome(
+                        exit_at=bar_dt,
+                        exit_price=round(t_price, 6),
+                        exit_reason=_reason_with_scale("target_complete"),
+                        return_pct=round(realized_contrib * 100.0, 3),
+                        holding_hours=round(hours, 1),
+                        mfe_pct=round(mfe_pct * 100.0, 3),
+                        mae_pct=round(mae_pct * 100.0, 3),
+                        scaled_out=True,
+                    )
+            else:
+                break
 
-        # Update trailing stop from new highs (also bounded by max_stop_loss_pct)
+        # Update trailing stop from new highs
         if bar_high > peak_price:
             peak_price = bar_high
-            active_mult = post_scale_mult if scaled_out else trail_mult
+            active_mult = post_scale_mult if tiers_hit > 0 else trail_mult
             atr_trail = peak_price - active_mult * bar_atr
-            pct_trail = peak_price * (1.0 - max_stop_pct) if max_stop_pct > 0 else 0.0
+            # Once scaled out on wide-runner strategies, let post_scale_trailing_atr_mult lead
+            pct_trail = peak_price * (1.0 - max_stop_pct) if (max_stop_pct > 0 and tiers_hit == 0) else 0.0
             stop_price = max(stop_price, atr_trail, pct_trail)
 
-        # Check momentum-failure exit on daily close (optional; disabled when momentum_fail_indicator='none')
+        # Optional momentum-failure exit on daily close
         if mom_col is not None:
             mom_val = bar.get(mom_col)
             if idx >= 2 and pd.notna(mom_val) and bar_close < float(mom_val):
-                rem_ret = (bar_close / entry_price) - 1.0
-                total_ret = (scale_frac * scaled_return + (1.0 - scale_frac) * rem_ret) if scaled_out else rem_ret
-                reason = f"scale_out+momentum_failure({mom_ind})" if scaled_out else f"momentum_failure({mom_ind})"
+                total_ret = _blended_return(bar_close)
                 hours = max((bar_dt - entry_at).total_seconds() / 3600.0, 24.0 * idx)
                 return ExitOutcome(
                     exit_at=bar_dt,
                     exit_price=round(bar_close, 6),
-                    exit_reason=reason,
+                    exit_reason=_reason_with_scale(f"momentum_failure({mom_ind})"),
                     return_pct=round(total_ret * 100.0, 3),
                     holding_hours=round(hours, 1),
                     mfe_pct=round(mfe_pct * 100.0, 3),
                     mae_pct=round(mae_pct * 100.0, 3),
-                    scaled_out=scaled_out,
+                    scaled_out=tiers_hit > 0,
                 )
 
         # Check max holding window
         if idx >= max_days:
-            rem_ret = (bar_close / entry_price) - 1.0
-            total_ret = (scale_frac * scaled_return + (1.0 - scale_frac) * rem_ret) if scaled_out else rem_ret
-            reason = "scale_out+max_holding_window" if scaled_out else "max_holding_window"
+            total_ret = _blended_return(bar_close)
             hours = max((bar_dt - entry_at).total_seconds() / 3600.0, 24.0 * idx)
             return ExitOutcome(
                 exit_at=bar_dt,
                 exit_price=round(bar_close, 6),
-                exit_reason=reason,
+                exit_reason=_reason_with_scale("max_holding_window"),
                 return_pct=round(total_ret * 100.0, 3),
                 holding_hours=round(hours, 1),
                 mfe_pct=round(mfe_pct * 100.0, 3),
                 mae_pct=round(mae_pct * 100.0, 3),
-                scaled_out=scaled_out,
+                scaled_out=tiers_hit > 0,
             )
 
     return None
@@ -250,12 +296,13 @@ def update_open_signals(cfg: AppConfig) -> int:
 
             plan = json.loads(sig["exit_plan_json"]) if sig["exit_plan_json"] else {}
             entry_atr = plan.get("entry_atr")
+            strat_exit_cfg = cfg.exit_config_for(str(sig["strategy_id"]))
             outcome = simulate_exit_over_bars(
                 entry_price=float(sig["entry_price"]),
                 entry_atr=entry_atr,
                 entry_at=trig_dt,
                 future_bars=future,
-                exit_cfg=cfg.exits,
+                exit_cfg=strat_exit_cfg,
             )
             if outcome is None:
                 continue

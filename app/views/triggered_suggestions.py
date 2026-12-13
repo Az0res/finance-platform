@@ -123,10 +123,13 @@ def render(cfg: AppConfig) -> None:
             short_pct = sig.get("short_percent_of_float")
             short_str = f" · Short {float(short_pct):.0%}" if pd.notna(short_pct) else ""
 
+            is_meme = sig["strategy_id"] == "meme_ignition_breakout"
+            meme_badge = "  `🚀 MEME IGNITION · High-Risk / Small Size`" if is_meme else ""
+
             with st.container(border=True):
                 h1, h2, h3 = st.columns([2.6, 1.4, 1.4])
                 h1.markdown(
-                    f"### {sig['ticker']} — {sig.get('name') or sig['ticker']}  \n"
+                    f"### {sig['ticker']} — {sig.get('name') or sig['ticker']}{meme_badge}  \n"
                     f"`{sig['trigger_type'].upper()}` · `{sig['strategy_id']}` v{sig['strategy_version']} · "
                     f"{sig.get('market', '')} · {tier}-cap{short_str}"
                 )
@@ -146,7 +149,14 @@ def render(cfg: AppConfig) -> None:
 
                 if plan:
                     parts = [f"Init Stop: `{plan.get('initial_stop_price')}`"]
-                    if float(plan.get("scale_out_fraction", 0.0) or 0.0) > 0:
+                    tiers = plan.get("scale_out_tiers") or []
+                    if tiers:
+                        t_str = ", ".join(
+                            f"+{float(t['target_pct']):.0%} ({float(t['fraction']):.0%} @ {t['target_price']})"
+                            for t in tiers
+                        )
+                        parts.append(f"Scale-Out: `{t_str}`")
+                    elif float(plan.get("scale_out_fraction", 0.0) or 0.0) > 0:
                         parts.append(
                             f"Scale-Out (+{float(plan.get('scale_out_target_pct', 0.10)):.0%}): `{plan.get('scale_out_target_price')}`"
                         )

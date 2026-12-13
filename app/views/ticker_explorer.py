@@ -6,6 +6,7 @@ import streamlit as st
 
 from app.charts import PLOTLY_CONFIG, build_price_chart
 from app.data_access import (
+    load_meme_rockets,
     load_ticker_daily_indicators,
     load_ticker_intraday_5m,
     load_ticker_table,
@@ -116,15 +117,29 @@ def render(cfg: AppConfig) -> None:
         st.warning("No curated ticker data found. Run `python -m platform_core.ingest` first.")
         return
 
+    # Join historical Meme Rockets tag if available
+    rockets = load_meme_rockets(cfg)
+    if not rockets.empty:
+        r_map = {
+            str(r["ticker"]): f"🚀 +{float(r['peak_15d_gain_pct']):.0f}%"
+            for _, r in rockets.iterrows()
+        }
+        df["meme_tag"] = [r_map.get(str(t), "") for t in df["ticker"]]
+    else:
+        df["meme_tag"] = ""
+
     # Filter bar
-    f1, f2, f3 = st.columns([2, 1.5, 1.5])
-    query = f1.text_input("Search ticker or name", placeholder="e.g. MEME, RR.L, Nano...").strip().lower()
+    f1, f2, f3, f4 = st.columns([1.8, 1.3, 1.3, 1.2])
+    query = f1.text_input("Search ticker or name", placeholder="e.g. MEME, ROLR, RR.L...").strip().lower()
     markets = sorted(df["market"].dropna().unique().tolist())
     sel_markets = f2.multiselect("Market", markets, default=markets)
     tiers = sorted(df["market_cap_tier"].dropna().unique().tolist())
     sel_tiers = f3.multiselect("Cap Tier", tiers, default=tiers)
+    rockets_only = f4.checkbox("🚀 Meme Rockets only", value=False, help="Show tickers with clean >= +100% 15d historical runs")
 
     sub = df[df["market"].isin(sel_markets) & df["market_cap_tier"].isin(sel_tiers)].copy()
+    if rockets_only:
+        sub = sub[sub["meme_tag"] != ""]
     if query:
         mask = (
             sub["ticker"].str.lower().str.contains(query, na=False)
@@ -146,6 +161,7 @@ def render(cfg: AppConfig) -> None:
 
     display_cols = [
         "ticker",
+        "meme_tag",
         "name",
         "market",
         "market_cap_tier",
@@ -191,6 +207,7 @@ def render(cfg: AppConfig) -> None:
         selection_mode="single-row",
         column_config={
             "ticker": st.column_config.TextColumn("Ticker", width="small"),
+            "meme_tag": st.column_config.TextColumn("Rocket", width="small"),
             "name": st.column_config.TextColumn("Company Name"),
             "market": st.column_config.TextColumn("Market", width="small"),
             "market_cap_tier": st.column_config.TextColumn("Cap Tier", width="small"),
@@ -237,9 +254,10 @@ def render(cfg: AppConfig) -> None:
             st.rerun()
 
     # Show deep-dive panel ONLY when a row was clicked or "Inspect Details" was pressed
+    # (or when jumping directly from Historical Meme Rockets Archive)
     active_ticker = selected_ticker or (
         st.session_state.get("explorer_detail_ticker") if st.session_state.get("explorer_show_detail") else None
     )
-    if active_ticker and active_ticker in set(sub["ticker"]):
-        row = sub[sub["ticker"] == active_ticker].iloc[0].to_dict()
+    if active_ticker and active_ticker in set(df["ticker"]):
+        row = df[df["ticker"] == active_ticker].iloc[0].to_dict()
         _render_ticker_detail(cfg, row)

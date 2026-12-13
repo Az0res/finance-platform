@@ -98,9 +98,28 @@ Chasing the first vertical meme/momentum spike exposes you to brutal immediate d
                     "[Bull Flags & Pennants (StockCharts ChartSchool)](https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/flag-pennant)"
                 )
 
+        with st.container(border=True):
+            st.markdown("### 3. `meme_ignition_breakout` (v1.0) — `🚀 MEME IGNITION`")
+            st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~3 trading days · **Profile:** High-Risk / Small Position Size")
+            st.markdown(
+                """
+**Dedicated Dormant-Wakeup Universe:**
+- Allows `price >= $0.50`, `market cap <= $2B`, and previously dormant stocks (`< $250k/day` beforehand) — requiring real liquidity **on the ignition day itself** (`volume >= 500k` shares and `dollar volume >= $2M`).
+
+**Stage 2 (Latent Setup — Day-1 Ignition):**
+- Dormant stock (no `>= +25%` spike in the prior 10 sessions) prints an explosion bar: **`+15%` to `+150%`** gain, **`RVOL >= 8×`**, closing strong in the top `40%` of the bar (`close_pos >= 0.60`, filtering out faded pump wicks).
+
+**Stage 3 (Continuation Trigger — Day 2–3):**
+- Fires **only** if price breaks cleanly **above Day 1’s high** on Day 2–3 (checked both daily and live every 15 min by the intraday poller) — filtering out the ~65% of Day-1 spikes that immediately fade on Day 2.
+
+**Dedicated Meme Exit Profile:**
+- Uses a wider **`-15%` hard stop cap** (so normal intraday whipsaws don't knock you out immediately) and **high-target scale-outs on the way up**: books `33%` at **`+50%`** (moving stop to breakeven), `33%` at **`+150%`**, and trails the final `34%` runner with `3.0× ATR` up to `15` trading days to capture `+300%–+1,000%` tails.
+"""
+            )
+
         st.info(
-            "Both strategies implement a shared `BaseStrategy` plugin interface in `platform_core/strategies/`, "
-            "so adding new strategies later (e.g. pure Ichimoku Kumo Breakout or Options Gamma Squeeze) requires adding one module."
+            "All three strategies implement the shared `BaseStrategy` plugin interface in `platform_core/strategies/`, "
+            "and historical clean `>= +100%` runners are also cataloged in **After-Action Reports → 🚀 Historical Meme Rockets Archive** and tagged in **Ticker Explorer**."
         )
 
     # ------------------------------------------------------------------ Tab 2

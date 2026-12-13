@@ -197,7 +197,21 @@ def build_price_chart(
                     row=1,
                     col=1,
                 )
-            if plan.get("scale_out_target_price") and float(plan.get("scale_out_fraction", 0.0) or 0.0) > 0:
+            tiers = plan.get("scale_out_tiers") or []
+            if tiers:
+                for idx_t, tier in enumerate(tiers, start=1):
+                    tp = float(tier["target_price"])
+                    pct = float(tier["target_pct"])
+                    frac = float(tier["fraction"])
+                    fig.add_hline(
+                        y=tp,
+                        line_dash="dot",
+                        line_color="#2ecc71",
+                        annotation_text=f"Scale T{idx_t} (+{pct:.0%}, {frac:.0%}) {tp:.2f}",
+                        row=1,
+                        col=1,
+                    )
+            elif plan.get("scale_out_target_price") and float(plan.get("scale_out_fraction", 0.0) or 0.0) > 0:
                 fig.add_hline(
                     y=float(plan["scale_out_target_price"]),
                     line_dash="dot",

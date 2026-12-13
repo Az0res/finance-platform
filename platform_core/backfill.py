@@ -17,7 +17,7 @@ from platform_core.exits import build_exit_plan, simulate_exit_over_bars
 from platform_core.indicators import compute_all_indicators
 from platform_core.strategies.base import SetupCandidate, make_signal_id, score_and_rank
 from platform_core.strategies.registry import get_enabled_strategies
-from platform_core.universe import get_eligible_universe
+from platform_core.universe import get_eligible_universe, get_meme_ignition_universe
 
 log = logging.getLogger("platform.backfill")
 
@@ -43,11 +43,24 @@ def run_historical_backfill(
     clear_previous_prefill: bool = True,
 ) -> BackfillStats:
     """Walk eligible tickers chronologically to prefill historical signals & After-Action Reports."""
-    eligible = get_eligible_universe(cfg)
     strategies = get_enabled_strategies(cfg)
-    if eligible.empty or not strategies:
+    std_strats = [s for s in strategies if s.universe_mode == "standard"]
+    meme_strats = [s for s in strategies if s.universe_mode == "meme_ignition"]
+
+    std_df = get_eligible_universe(cfg) if std_strats else pd.DataFrame()
+    meme_df = (
+        get_meme_ignition_universe(cfg, wake_lookback_days=lookback_days)
+        if meme_strats
+        else pd.DataFrame()
+    )
+    std_tickers = set(std_df["ticker"].tolist()) if not std_df.empty else set()
+    meme_tickers = set(meme_df["ticker"].tolist()) if not meme_df.empty else set()
+
+    combined_frames = [d for d in (std_df, meme_df) if not d.empty]
+    if not combined_frames or not strategies:
         return BackfillStats(0, 0, 0, 0)
 
+    eligible = pd.concat(combined_frames, ignore_index=True).drop_duplicates(subset=["ticker"], keep="first")
     meta_map = eligible.set_index("ticker").to_dict("index")
     tickers = eligible["ticker"].tolist()
     batch_size = max(50, int(cfg.ingest.get("scan_batch_size", 400)))
@@ -78,13 +91,23 @@ def run_historical_backfill(
 
                 for ticker, grp in bars_batch.groupby("ticker", sort=False):
                     t_df = grp.sort_values("date").reset_index(drop=True)
-                    if len(t_df) < 65:
+                    if len(t_df) < 35:
                         continue
                     ind = compute_all_indicators(t_df, cfg.indicators)
                     meta = meta_map.get(ticker, {})
-                    start_i = max(60, len(ind) - lookback_days)
 
                     for strat in strategies:
+                        if strat.universe_mode == "standard" and ticker not in std_tickers:
+                            continue
+                        if strat.universe_mode == "meme_ignition" and ticker not in meme_tickers:
+                            continue
+
+                        min_start = 30 if strat.universe_mode == "meme_ignition" else 60
+                        if len(ind) <= min_start:
+                            continue
+                        start_i = max(min_start, len(ind) - lookback_days)
+                        strat_exit_cfg = cfg.exit_config_for(strat.strategy_id)
+
                         active_setup: SetupCandidate | None = None
                         cooldown_until: datetime | None = None
 
@@ -95,6 +118,14 @@ def run_historical_backfill(
                         elif strat.strategy_id == "post_surge_pullback":
                             surge_bar = (ind["daily_return"] >= 0.14) & (ind["rvol"] >= 3.2)
                             possible_mask = surge_bar.rolling(5, min_periods=1).max().fillna(0).astype(bool).to_numpy()
+                        elif strat.strategy_id == "meme_ignition_breakout":
+                            possible_mask = (
+                                (ind["daily_return"] >= 0.15)
+                                & (ind["daily_return"] <= 1.50)
+                                & (ind["rvol"] >= 8.0)
+                                & (ind["volume"] >= 500_000)
+                                & (ind["dollar_volume"] >= 2_000_000)
+                            ).fillna(False).to_numpy()
                         else:
                             possible_mask = None
 
@@ -122,7 +153,7 @@ def run_historical_backfill(
                                         exit_plan = build_exit_plan(
                                             trig.entry_price,
                                             bar.get("atr_14"),
-                                            cfg.exits,
+                                            strat_exit_cfg,
                                         )
 
                                         future_bars = ind.iloc[i + 1 :]
@@ -131,7 +162,7 @@ def run_historical_backfill(
                                             entry_atr=bar.get("atr_14"),
                                             entry_at=trig.triggered_at,
                                             future_bars=future_bars,
-                                            exit_cfg=cfg.exits,
+                                            exit_cfg=strat_exit_cfg,
                                         )
 
                                         sig_status = "closed" if outcome is not None else "open"
