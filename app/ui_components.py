@@ -9,6 +9,7 @@ import streamlit as st
 
 from platform_core.config import AppConfig
 from platform_core.notebook_gen import build_ticker_notebook_bytes
+from platform_core.strategies.registry import get_strategy_display_name
 from research.sentiment import ResearchResult, run_ticker_research
 
 RANK_STYLES = {
@@ -17,9 +18,42 @@ RANK_STYLES = {
     "low": ("⚪ LOW", "#546e7a"),
 }
 
+TRIGGER_LABELS = {
+    "breakout": "Breakout",
+    "pullback": "Pullback Bounce",
+}
+
+EXIT_REASON_LABELS = {
+    "trailing_stop": "Trailing Stop",
+    "max_holding_window": "Max Hold (Time Exit)",
+    "momentum_fail": "Momentum Failure",
+    "scale_out+trailing_stop": "Scale-Out + Trailing Stop",
+    "scale_out+max_holding_window": "Scale-Out + Max Hold",
+    "scale_out(1)+trailing_stop": "1x Scale-Out + Trailing Stop",
+    "scale_out(2)+trailing_stop": "2x Scale-Out + Trailing Stop",
+    "scale_out(1)+max_holding_window": "1x Scale-Out + Max Hold",
+    "scale_out(2)+max_holding_window": "2x Scale-Out + Max Hold",
+}
+
 
 def rank_label(rank: str) -> str:
     return RANK_STYLES.get(str(rank).lower(), (str(rank).upper(), "#546e7a"))[0]
+
+
+def strategy_label(strategy_id: str) -> str:
+    return get_strategy_display_name(str(strategy_id))
+
+
+def trigger_label(trigger_type: str) -> str:
+    key = str(trigger_type).lower()
+    return TRIGGER_LABELS.get(key, key.replace("_", " ").title())
+
+
+def exit_reason_label(reason: str) -> str:
+    key = str(reason)
+    if key in EXIT_REASON_LABELS:
+        return EXIT_REASON_LABELS[key]
+    return key.replace("_", " ").replace("+", " + ").title()
 
 
 def format_market_cap(val: Any) -> str:

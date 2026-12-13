@@ -40,6 +40,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class MemeIgnitionBreakout(BaseStrategy):
     strategy_id = "meme_ignition_breakout"
+    display_name = "🚀 Meme Spike Continuation"
     version = "1.0.0"
     trigger_type = "breakout"
     universe_mode = "meme_ignition"

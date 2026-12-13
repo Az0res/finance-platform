@@ -102,7 +102,12 @@ def run_historical_backfill(
                         if strat.universe_mode == "meme_ignition" and ticker not in meme_tickers:
                             continue
 
-                        min_start = 30 if strat.universe_mode == "meme_ignition" else 60
+                        if strat.universe_mode == "meme_ignition":
+                            min_start = 30
+                        elif strat.strategy_id == "derek_autoreg_forecast":
+                            min_start = 220
+                        else:
+                            min_start = 60
                         if len(ind) <= min_start:
                             continue
                         start_i = max(min_start, len(ind) - lookback_days)
@@ -125,6 +130,17 @@ def run_historical_backfill(
                                 & (ind["rvol"] >= 8.0)
                                 & (ind["volume"] >= 500_000)
                                 & (ind["dollar_volume"] >= 2_000_000)
+                            ).fillna(False).to_numpy()
+                        elif strat.strategy_id == "derek_autoreg_forecast":
+                            sma50 = ind["close"].rolling(50).mean()
+                            possible_mask = (
+                                (ind["close"] >= 1.0)
+                                & (ind["close"] > ind["open"])
+                                & (ind["rvol"] >= 1.5)
+                                & (ind["daily_return"] <= 0.14)
+                                & (ind["price_vs_cloud"] == "above")
+                                & (ind["close"] > ind["bb_mid"])
+                                & (ind["close"] > sma50)
                             ).fillna(False).to_numpy()
                         else:
                             possible_mask = None

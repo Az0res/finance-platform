@@ -5,7 +5,14 @@ import pandas as pd
 import streamlit as st
 
 from app.data_access import load_after_action_reports, load_meme_rockets, load_ticker_table
-from app.ui_components import format_market_cap, render_yahoo_finance_button, yahoo_finance_url
+from app.ui_components import (
+    exit_reason_label,
+    format_market_cap,
+    render_yahoo_finance_button,
+    strategy_label,
+    trigger_label,
+    yahoo_finance_url,
+)
 from platform_core.backfill import run_historical_backfill
 from platform_core.config import AppConfig
 from platform_core.meme_rockets import build_meme_rockets_catalog
@@ -266,9 +273,9 @@ def render(cfg: AppConfig) -> None:
     all_reasons = sorted(reports["exit_reason"].unique().tolist())
 
     # Filters (2 clean rows)
-    f1, f2, f3 = st.columns([1.2, 2.0, 1.5])
+    f1, f2, f3 = st.columns([1.2, 2.2, 1.4])
     scope = f1.selectbox("Source", ["All", "Live Only", "Historical Prefill Only"])
-    sel_strats = f2.multiselect("Strategy", all_strats, default=default_strats)
+    sel_strats = f2.multiselect("Strategy", all_strats, default=default_strats, format_func=strategy_label)
     sel_ranks = f3.multiselect("Rank", all_ranks, default=default_ranks)
 
     f4, f5, f6, f7 = st.columns([1.3, 1.3, 1.3, 1.7])
@@ -277,12 +284,12 @@ def render(cfg: AppConfig) -> None:
     min_dvol_label = f6.selectbox("Min 20d $ Vol", ["All", ">= 1M/d", ">= 5M/d", ">= 25M/d"], index=0)
     min_dvol_map = {"All": 0.0, ">= 1M/d": 1e6, ">= 5M/d": 5e6, ">= 25M/d": 25e6}
     min_dvol = min_dvol_map[min_dvol_label]
-    sel_reasons = f7.multiselect("Exit Reason", all_reasons, default=all_reasons)
+    sel_reasons = f7.multiselect("Exit Reason", all_reasons, default=all_reasons, format_func=exit_reason_label)
 
     unselected_notes = []
-    excluded_strats = [s for s in all_strats if s not in default_strats]
+    excluded_strats = [strategy_label(s) for s in all_strats if s not in default_strats]
     if excluded_strats:
-        unselected_notes.append(f"weaker strategy `{', '.join(excluded_strats)}`")
+        unselected_notes.append(f"weaker strategy ({', '.join(excluded_strats)})")
     if "low" in all_ranks and "low" not in default_ranks:
         unselected_notes.append("`low` rank")
     if "micro" in all_tiers and "micro" not in default_tiers:
@@ -310,6 +317,11 @@ def render(cfg: AppConfig) -> None:
     if df.empty:
         st.warning("No reports match the selected filters.")
         return
+
+    df = df.copy()
+    df["Strategy"] = df["strategy_id"].map(strategy_label)
+    df["Trigger"] = df["trigger_type"].map(trigger_label)
+    df["Exit"] = df["exit_reason"].map(exit_reason_label)
 
     # KPI cards (including Win Rate vs Avg Win/Loss & Expectancy)
     rets = df["return_pct"].astype(float)
@@ -347,15 +359,15 @@ def render(cfg: AppConfig) -> None:
         key="aa_breakdown",
     )
     if bd_view == "Strategy × Rank × Trigger":
-        st.dataframe(_build_cohort_table(df, ["strategy_id", "rank", "trigger_type"]), use_container_width=True, hide_index=True)
+        st.dataframe(_build_cohort_table(df, ["Strategy", "rank", "Trigger"]), use_container_width=True, hide_index=True)
     elif bd_view == "Strategy × Market Cap Bucket":
-        st.dataframe(_build_cohort_table(df, ["strategy_id", "cap_bucket"]), use_container_width=True, hide_index=True)
+        st.dataframe(_build_cohort_table(df, ["Strategy", "cap_bucket"]), use_container_width=True, hide_index=True)
     elif bd_view == "Strategy × 20d Dollar Volume":
-        st.dataframe(_build_cohort_table(df, ["strategy_id", "dvol_bucket"]), use_container_width=True, hide_index=True)
+        st.dataframe(_build_cohort_table(df, ["Strategy", "dvol_bucket"]), use_container_width=True, hide_index=True)
     elif bd_view == "Strategy × Market × Cap Tier":
-        st.dataframe(_build_cohort_table(df, ["strategy_id", "market", "market_cap_tier"]), use_container_width=True, hide_index=True)
+        st.dataframe(_build_cohort_table(df, ["Strategy", "market", "market_cap_tier"]), use_container_width=True, hide_index=True)
     else:
-        st.dataframe(_build_cohort_table(df, ["strategy_id", "exit_reason"]), use_container_width=True, hide_index=True)
+        st.dataframe(_build_cohort_table(df, ["Strategy", "Exit"]), use_container_width=True, hide_index=True)
 
     # Full table (capped to most recent 500 rows for fast browser rendering)
     st.subheader("Completed Signals")
@@ -364,15 +376,15 @@ def render(cfg: AppConfig) -> None:
         "ticker",
         "market",
         "market_cap_tier",
-        "strategy_id",
+        "Strategy",
         "strategy_version",
         "rank",
-        "trigger_type",
+        "Trigger",
         "triggered_at",
         "entry_price",
         "exit_at",
         "exit_price",
-        "exit_reason",
+        "Exit",
         "return_pct",
         "mfe_pct",
         "mae_pct",
@@ -395,8 +407,8 @@ def render(cfg: AppConfig) -> None:
     top_pick_df = shown.head(200)
     label_map = {
         str(r["signal_id"]): (
-            f"{r['ticker']} | {str(r['triggered_at'])[:10]} | "
-            f"{float(r['return_pct']):+.2f}% ({r['exit_reason']})"
+            f"{r['ticker']} | {r['Strategy']} | {str(r['triggered_at'])[:10]} | "
+            f"{float(r['return_pct']):+.2f}% ({r['Exit']})"
         )
         for _, r in top_pick_df.iterrows()
     }
@@ -407,8 +419,8 @@ def render(cfg: AppConfig) -> None:
         if clicked_id not in label_map:
             r = shown.iloc[sel_rows[0]]
             label_map[clicked_id] = (
-                f"{r['ticker']} | {str(r['triggered_at'])[:10]} | "
-                f"{float(r['return_pct']):+.2f}% ({r['exit_reason']})"
+                f"{r['ticker']} | {r['Strategy']} | {str(r['triggered_at'])[:10]} | "
+                f"{float(r['return_pct']):+.2f}% ({r['Exit']})"
             )
             pick_options.insert(0, clicked_id)
         default_idx = pick_options.index(clicked_id)

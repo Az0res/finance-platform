@@ -10,6 +10,8 @@ from app.ui_components import (
     rank_label,
     render_ai_research_panel,
     render_yahoo_finance_button,
+    strategy_label,
+    trigger_label,
 )
 from platform_core.config import AppConfig
 from platform_core.engine import run_daily_scan
@@ -80,9 +82,9 @@ def render(cfg: AppConfig) -> None:
     all_markets = sorted(signals["market"].dropna().unique().tolist()) if "market" in signals.columns else []
     all_types = sorted(signals["trigger_type"].dropna().unique().tolist())
 
-    sel_strats = f2.multiselect("Strategy", all_strats, default=all_strats)
+    sel_strats = f2.multiselect("Strategy", all_strats, default=all_strats, format_func=strategy_label)
     sel_markets = f3.multiselect("Market", all_markets, default=all_markets) if all_markets else []
-    sel_types = f4.multiselect("Trigger Type", all_types, default=all_types)
+    sel_types = f4.multiselect("Trigger Type", all_types, default=all_types, format_func=trigger_label)
     min_dvol_label = f5.selectbox(
         "Min 20d $ Vol",
         ["All", ">= 1M/d", ">= 5M/d", ">= 25M/d"],
@@ -130,7 +132,8 @@ def render(cfg: AppConfig) -> None:
                 h1, h2, h3 = st.columns([2.6, 1.4, 1.4])
                 h1.markdown(
                     f"### {sig['ticker']} — {sig.get('name') or sig['ticker']}{meme_badge}  \n"
-                    f"`{sig['trigger_type'].upper()}` · `{sig['strategy_id']}` v{sig['strategy_version']} · "
+                    f"**{strategy_label(sig['strategy_id'])}** (v{sig['strategy_version']}) · "
+                    f"`{trigger_label(sig['trigger_type'])}` · "
                     f"{sig.get('market', '')} · {tier}-cap{short_str}"
                 )
                 h2.metric(

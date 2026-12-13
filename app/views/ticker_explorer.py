@@ -17,6 +17,8 @@ from app.ui_components import (
     render_ai_research_panel,
     render_notebook_download_button,
     render_yahoo_finance_button,
+    strategy_label,
+    trigger_label,
     yahoo_finance_url,
 )
 from platform_core.config import AppConfig
@@ -95,11 +97,13 @@ def _render_ticker_detail(cfg: AppConfig, row: dict) -> None:
 
     all_sigs = load_triggered_signals(cfg, status=None)
     if not all_sigs.empty:
-        t_sigs = all_sigs[all_sigs["ticker"] == ticker]
+        t_sigs = all_sigs[all_sigs["ticker"] == ticker].copy()
         if not t_sigs.empty:
+            t_sigs["Strategy"] = t_sigs["strategy_id"].map(strategy_label)
+            t_sigs["Trigger"] = t_sigs["trigger_type"].map(trigger_label)
             st.subheader(f"Recent Triggered Signals for {ticker}")
             st.dataframe(
-                t_sigs[["triggered_at", "strategy_id", "trigger_type", "rank", "score", "entry_price", "status"]],
+                t_sigs[["triggered_at", "Strategy", "Trigger", "rank", "score", "entry_price", "status"]],
                 use_container_width=True,
                 hide_index=True,
             )

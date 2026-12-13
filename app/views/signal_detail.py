@@ -13,11 +13,14 @@ from app.data_access import (
     load_triggered_signals,
 )
 from app.ui_components import (
+    exit_reason_label,
     parse_json_safe,
     rank_label,
     render_ai_research_panel,
     render_notebook_download_button,
     render_yahoo_finance_button,
+    strategy_label,
+    trigger_label,
 )
 from platform_core.config import AppConfig
 
@@ -32,7 +35,10 @@ def render(cfg: AppConfig) -> None:
 
     options = signals["signal_id"].tolist()
     labels = {
-        r["signal_id"]: f"{r['ticker']} | {r['rank'].upper()} ({r['score']:.0f}) | {r['trigger_type']} | {str(r['triggered_at'])[:10]} ({r['status']})"
+        r["signal_id"]: (
+            f"{r['ticker']} | {strategy_label(r['strategy_id'])} | "
+            f"{r['rank'].upper()} ({r['score']:.0f}) | {str(r['triggered_at'])[:10]} ({r['status']})"
+        )
         for _, r in signals.iterrows()
     }
 
@@ -66,10 +72,10 @@ def render(cfg: AppConfig) -> None:
     c1, c2, c3, c4, c5 = st.columns([1.0, 1.2, 1.2, 1.1, 1.1])
     c1.metric("Ticker", ticker, sig.get("market") or "")
     c2.metric("Rank", sig["rank"].upper(), f"Score {float(sig['score']):.0f}/100")
-    c3.metric("Trigger", sig["trigger_type"].capitalize(), str(sig["triggered_at"])[:10])
+    c3.metric("Trigger", trigger_label(sig["trigger_type"]), str(sig["triggered_at"])[:10])
     c4.metric(f"Entry ({ccy})" if ccy else "Entry", f"{float(sig['entry_price']):.2f}")
     if aa_row:
-        c5.metric("Return", f"{float(aa_row['return_pct']):+.2f}%", aa_row["exit_reason"])
+        c5.metric("Return", f"{float(aa_row['return_pct']):+.2f}%", exit_reason_label(aa_row["exit_reason"]))
     else:
         c5.metric("Status", sig["status"].upper(), sig["trigger_source"])
 
@@ -123,7 +129,7 @@ def render(cfg: AppConfig) -> None:
     with col_l:
         with st.container(border=True):
             st.markdown("#### Signal Explanation")
-            st.markdown(f"**Strategy:** `{sig['strategy_id']}` (v{sig['strategy_version']})")
+            st.markdown(f"**Strategy:** {strategy_label(sig['strategy_id'])} (v{sig['strategy_version']})")
             st.markdown(f"**Setup Detected:** `{str(sig.get('setup_at') or '—')[:16]}`")
             st.markdown(f"**Why Setup Armed:** {sig.get('setup_rationale') or '—'}")
             st.markdown(f"**Why Trigger Fired:** {sig.get('trigger_rationale') or '—'}")
@@ -168,7 +174,7 @@ def render(cfg: AppConfig) -> None:
                 st.divider()
                 st.markdown(
                     f"**Closed:** `{str(aa_row['exit_at'])[:16]}` at `{float(aa_row['exit_price']):.2f}`  \n"
-                    f"**Exit Reason:** `{aa_row['exit_reason']}`  \n"
+                    f"**Exit Reason:** {exit_reason_label(aa_row['exit_reason'])}  \n"
                     f"**Return:** `{float(aa_row['return_pct']):+.2f}%` | "
                     f"**MFE:** `{float(aa_row['mfe_pct']):+.2f}%` | "
                     f"**MAE:** `{float(aa_row['mae_pct']):+.2f}%` | "

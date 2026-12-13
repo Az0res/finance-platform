@@ -4,6 +4,7 @@ from __future__ import annotations
 import streamlit as st
 
 from app.data_access import load_active_setups, load_recent_poll_runs
+from app.ui_components import strategy_label
 from platform_core.config import AppConfig
 
 
@@ -19,18 +20,20 @@ def render(cfg: AppConfig) -> None:
     if setups.empty:
         st.info("No active Stage 2 setups right now.")
     else:
+        shown = setups.copy()
+        shown["Strategy"] = shown["strategy_id"].map(strategy_label)
         cols = [
             "ticker",
             "name",
             "market",
             "market_cap_tier",
-            "strategy_id",
+            "Strategy",
             "detected_at",
             "expires_at",
             "setup_rationale",
         ]
         st.dataframe(
-            setups[[c for c in cols if c in setups.columns]],
+            shown[[c for c in cols if c in shown.columns]],
             use_container_width=True,
             hide_index=True,
         )

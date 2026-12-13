@@ -36,6 +36,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class PostSurgePullback(BaseStrategy):
     strategy_id = "post_surge_pullback"
+    display_name = "Post-Surge Pullback Bounce"
     version = "1.2.1"
     trigger_type = "pullback"
     setup_validity_days = 4

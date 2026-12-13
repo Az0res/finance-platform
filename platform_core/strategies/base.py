@@ -198,6 +198,7 @@ class BaseStrategy(ABC):
     """Plugin interface for all two-stage (Latent Setup -> Actionable Trigger) strategies."""
 
     strategy_id: str
+    display_name: str = ""
     version: str
     trigger_type: str  # breakout | pullback
     universe_mode: str = "standard"  # standard | meme_ignition

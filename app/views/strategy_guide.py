@@ -50,7 +50,7 @@ workflow into two strict stages:
         col1, col2 = st.columns(2)
         with col1:
             with st.container(border=True):
-                st.markdown("### 1. `squeeze_accumulation_breakout` (v1.2.1)")
+                st.markdown("### 1. Bollinger Squeeze Breakout (v1.2.1)")
                 st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~5 trading days")
                 st.markdown(
                     """
@@ -75,7 +75,7 @@ Volatility is mean-reverting: unusually tight ranges ("Bollinger Squeezes") freq
 
         with col2:
             with st.container(border=True):
-                st.markdown("### 2. `post_surge_pullback` (v1.2.1)")
+                st.markdown("### 2. Post-Surge Pullback Bounce (v1.2.1)")
                 st.markdown("**Trigger Type:** `PULLBACK` · **Validity Window:** ~4 trading days")
                 st.markdown(
                     """
@@ -98,11 +98,13 @@ Chasing the first vertical meme/momentum spike exposes you to brutal immediate d
                     "[Bull Flags & Pennants (StockCharts ChartSchool)](https://chartschool.stockcharts.com/table-of-contents/chart-analysis/chart-patterns/flag-pennant)"
                 )
 
-        with st.container(border=True):
-            st.markdown("### 3. `meme_ignition_breakout` (v1.0) — `🚀 MEME IGNITION`")
-            st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~3 trading days · **Profile:** High-Risk / Small Position Size")
-            st.markdown(
-                """
+        col3, col4 = st.columns(2)
+        with col3:
+            with st.container(border=True):
+                st.markdown("### 3. 🚀 Meme Spike Continuation (v1.0) — High-Risk / Small Size")
+                st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~3 trading days · **Profile:** High-Risk / Small Position Size")
+                st.markdown(
+                    """
 **Dedicated Dormant-Wakeup Universe:**
 - Allows `price >= $0.50`, `market cap <= $2B`, and previously dormant stocks (`< $250k/day` beforehand) — requiring real liquidity **on the ignition day itself** (`volume >= 500k` shares and `dollar volume >= $2M`).
 
@@ -115,10 +117,37 @@ Chasing the first vertical meme/momentum spike exposes you to brutal immediate d
 **Dedicated Meme Exit Profile:**
 - Uses a wider **`-15%` hard stop cap** (so normal intraday whipsaws don't knock you out immediately) and **high-target scale-outs on the way up**: books `33%` at **`+50%`** (moving stop to breakeven), `33%` at **`+150%`**, and trails the final `34%` runner with `3.0× ATR` up to `15` trading days to capture `+300%–+1,000%` tails.
 """
-            )
+                )
+
+        with col4:
+            with st.container(border=True):
+                st.markdown("### 4. Derek Banas AutoReg Forecast (v1.0)")
+                st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~5 trading days · **Horizon:** ~60-Day Forecast / 30d Max Hold")
+                st.markdown(
+                    """
+**Origin (*Python for Finance 6* — `CEI` +300%):**
+- Adapted from Derek Banas's autoregressive 60-day projected-ROI screener (`Python for Finance 6.ipynb`), paired with his explicit caveat to **confirm entries with technical indicators** rather than buying raw regression forecasts blind.
+
+**Stage 2 (Latent Setup):**
+- **Quality & Trend Guard:** Market cap `>= 300M` or 20-day dollar volume `>= $2M/day`; price above the **Ichimoku Cloud**, **SMA 20**, and **SMA 50** on a bullish attention bar (`RVOL >= 1.5x`, not already parabolic `<= +14%`).
+- **Long-Memory `AutoReg(160)` Forecast:** Fits a scale-invariant 160-trading-day autoregressive model (ridge-stabilized OLS) and forecasts **40 trading days (~60 calendar days)** dynamically. Arms when projected ROI is between **`+25%` and `+250%`**.
+
+**Stage 3 (Confirmation Trigger):**
+- Fires on Day 2–5 when price breaks out above 10-day resistance on a green candle (`close_pos >= 0.50`) with `RVOL >= 1.5x` (daily or live 15-min bar).
+
+**Dedicated Trend Exit Profile:**
+- Uses a wider **`3.0× ATR` (`10%` max cap)** trailing stop and **`30`-trading-day** holding window so medium-term forecasts aren't shaken out by normal multi-week noise.
+"""
+                )
+                st.markdown(
+                    "References: "
+                    "[Derek Banas — Python for Finance 6 (YouTube)](https://www.youtube.com/watch?v=-x-9YZCXzeI) · "
+                    "[Python4Finance GitHub](https://github.com/derekbanas/Python4Finance) · "
+                    "[statsmodels AutoReg Docs](https://www.statsmodels.org/stable/generated/statsmodels.tsa.ar_model.AutoReg.html)"
+                )
 
         st.info(
-            "All three strategies implement the shared `BaseStrategy` plugin interface in `platform_core/strategies/`, "
+            "All four strategies implement the shared `BaseStrategy` plugin interface in `platform_core/strategies/`, "
             "and historical clean `>= +100%` runners are also cataloged in **After-Action Reports → 🚀 Historical Meme Rockets Archive** and tagged in **Ticker Explorer**."
         )
 

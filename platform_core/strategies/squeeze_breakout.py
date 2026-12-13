@@ -34,6 +34,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class SqueezeAccumulationBreakout(BaseStrategy):
     strategy_id = "squeeze_accumulation_breakout"
+    display_name = "Bollinger Squeeze Breakout"
     version = "1.2.1"
     trigger_type = "breakout"
     setup_validity_days = 5
