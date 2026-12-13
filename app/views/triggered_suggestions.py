@@ -52,7 +52,7 @@ def render(cfg: AppConfig) -> None:
         st.rerun()
 
     # Filters
-    f1, f2, f3, f4 = st.columns(4)
+    f1, f2, f3, f4, f5 = st.columns([1.0, 1.4, 1.2, 1.1, 1.2])
     status_choice = f1.selectbox("Status", ["open", "all", "closed"], index=0)
     signals = load_triggered_signals(cfg, status=None if status_choice == "all" else status_choice)
 
@@ -63,6 +63,19 @@ def render(cfg: AppConfig) -> None:
         )
         return
 
+    # Attach median_dollar_vol_20d from fast cached ticker summary when available
+    from app.data_access import load_ticker_table
+
+    summary = load_ticker_table(cfg)
+    if not summary.empty and "median_dollar_vol_20d" in summary.columns:
+        signals = signals.merge(
+            summary[["ticker", "median_dollar_vol_20d"]].drop_duplicates("ticker"),
+            on="ticker",
+            how="left",
+        )
+    else:
+        signals["median_dollar_vol_20d"] = float("nan")
+
     all_strats = sorted(signals["strategy_id"].dropna().unique().tolist())
     all_markets = sorted(signals["market"].dropna().unique().tolist()) if "market" in signals.columns else []
     all_types = sorted(signals["trigger_type"].dropna().unique().tolist())
@@ -70,6 +83,13 @@ def render(cfg: AppConfig) -> None:
     sel_strats = f2.multiselect("Strategy", all_strats, default=all_strats)
     sel_markets = f3.multiselect("Market", all_markets, default=all_markets) if all_markets else []
     sel_types = f4.multiselect("Trigger Type", all_types, default=all_types)
+    min_dvol_label = f5.selectbox(
+        "Min 20d $ Vol",
+        ["All", ">= 1M/d", ">= 5M/d", ">= 25M/d"],
+        index=0,
+    )
+    min_dvol_map = {"All": 0.0, ">= 1M/d": 1e6, ">= 5M/d": 5e6, ">= 25M/d": 25e6}
+    min_dvol = min_dvol_map[min_dvol_label]
 
     filtered = signals[
         signals["strategy_id"].isin(sel_strats)
@@ -77,6 +97,8 @@ def render(cfg: AppConfig) -> None:
     ]
     if all_markets and sel_markets:
         filtered = filtered[filtered["market"].isin(sel_markets)]
+    if min_dvol > 0:
+        filtered = filtered[filtered["median_dollar_vol_20d"].fillna(0.0) >= min_dvol]
 
     # Summary metrics
     m1, m2, m3, m4 = st.columns(4)

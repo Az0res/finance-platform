@@ -36,7 +36,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class PostSurgePullback(BaseStrategy):
     strategy_id = "post_surge_pullback"
-    version = "1.2.0"
+    version = "1.2.1"
     trigger_type = "pullback"
     setup_validity_days = 4
 
@@ -208,11 +208,8 @@ class PostSurgePullback(BaseStrategy):
         if not support_hits:
             return None
 
-        # Risk/reward gate: don't chase a bounce bar that already ran > 12% off the pullback low
-        if close > 0 and ((close - pullback_low) / close) > 0.12:
-            return None
-
         # Bounce confirmation: bullish bar closing in upper half with renewed volume
+        # (No upper bounce-size cap — empirical A/B showed capping strong bounce bars cuts off fat-tail runners.)
         high = float(last["high"])
         low = float(last["low"])
         close_pos = (close - low) / (high - low) if high > low else 1.0

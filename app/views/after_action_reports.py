@@ -4,7 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from app.data_access import load_after_action_reports, load_ticker_meta
+from app.data_access import load_after_action_reports, load_ticker_table
 from platform_core.backfill import run_historical_backfill
 from platform_core.config import AppConfig
 
@@ -70,19 +70,53 @@ def render(cfg: AppConfig) -> None:
         st.info("No closed after-action reports yet. Click **Run / Refresh Historical Prefill** above to populate baseline KPIs.")
         return
 
-    # Join market & cap tier metadata for cohort filtering
-    meta = load_ticker_meta(cfg)
-    if not meta.empty and {"ticker", "market", "market_cap_tier"} <= set(meta.columns):
+    # Join market, cap tier, market cap, and 20d median dollar volume for cohort filtering
+    summary = load_ticker_table(cfg)
+    join_cols = [c for c in ("ticker", "market", "market_cap_tier", "market_cap", "median_dollar_vol_20d") if c in summary.columns]
+    if not summary.empty and "ticker" in join_cols:
         reports = reports.merge(
-            meta[["ticker", "market", "market_cap_tier"]].drop_duplicates("ticker"),
+            summary[join_cols].drop_duplicates("ticker"),
             on="ticker",
             how="left",
         )
-        reports["market"] = reports["market"].fillna("unknown")
-        reports["market_cap_tier"] = reports["market_cap_tier"].fillna("unknown")
-    else:
-        reports["market"] = "unknown"
-        reports["market_cap_tier"] = "unknown"
+    for col, default_val in [("market", "unknown"), ("market_cap_tier", "unknown")]:
+        if col not in reports.columns:
+            reports[col] = default_val
+        else:
+            reports[col] = reports[col].fillna(default_val)
+    if "market_cap" not in reports.columns:
+        reports["market_cap"] = float("nan")
+    if "median_dollar_vol_20d" not in reports.columns:
+        reports["median_dollar_vol_20d"] = float("nan")
+
+    def _dvol_bucket(v):
+        if pd.isna(v):
+            return "0_unknown"
+        f = float(v)
+        if f < 1e6:
+            return "1_low (<1M/d)"
+        if f < 5e6:
+            return "2_med (1M-5M/d)"
+        if f < 25e6:
+            return "3_high (5M-25M/d)"
+        return "4_very_high (25M+/d)"
+
+    def _cap_bucket(v):
+        if pd.isna(v):
+            return "0_unknown"
+        f = float(v)
+        if f < 300e6:
+            return "1_micro (<300M)"
+        if f < 1e9:
+            return "2_small_lo (300M-1B)"
+        if f < 2e9:
+            return "3_small_hi (1B-2B)"
+        if f < 5e9:
+            return "4_mid_lo (2B-5B)"
+        return "5_mid_hi (5B-10B)"
+
+    reports["dvol_bucket"] = reports["median_dollar_vol_20d"].map(_dvol_bucket)
+    reports["cap_bucket"] = reports["market_cap"].map(_cap_bucket)
 
     # Compute per-strategy profit factor on unfiltered data to unselect weak strategies by default
     all_strats = sorted(reports["strategy_id"].unique().tolist())
@@ -111,10 +145,13 @@ def render(cfg: AppConfig) -> None:
     sel_strats = f2.multiselect("Strategy", all_strats, default=default_strats)
     sel_ranks = f3.multiselect("Rank", all_ranks, default=default_ranks)
 
-    f4, f5, f6 = st.columns([1.5, 1.5, 2.0])
+    f4, f5, f6, f7 = st.columns([1.3, 1.3, 1.3, 1.7])
     sel_markets = f4.multiselect("Market", all_markets, default=all_markets)
     sel_tiers = f5.multiselect("Cap Tier", all_tiers, default=default_tiers)
-    sel_reasons = f6.multiselect("Exit Reason", all_reasons, default=all_reasons)
+    min_dvol_label = f6.selectbox("Min 20d $ Vol", ["All", ">= 1M/d", ">= 5M/d", ">= 25M/d"], index=0)
+    min_dvol_map = {"All": 0.0, ">= 1M/d": 1e6, ">= 5M/d": 5e6, ">= 25M/d": 25e6}
+    min_dvol = min_dvol_map[min_dvol_label]
+    sel_reasons = f7.multiselect("Exit Reason", all_reasons, default=all_reasons)
 
     unselected_notes = []
     excluded_strats = [s for s in all_strats if s not in default_strats]
@@ -141,6 +178,8 @@ def render(cfg: AppConfig) -> None:
         df = df[~df["is_historical_prefill"]]
     elif scope == "Historical Prefill Only":
         df = df[df["is_historical_prefill"]]
+    if min_dvol > 0:
+        df = df[df["median_dollar_vol_20d"].fillna(0.0) >= min_dvol]
 
     if df.empty:
         st.warning("No reports match the selected filters.")
@@ -166,17 +205,27 @@ def render(cfg: AppConfig) -> None:
     k5.metric("Avg MFE", f"{df['mfe_pct'].mean():+.1f}%", f"MAE {df['mae_pct'].mean():+.1f}%", delta_color="off")
     k6.metric("Profit Factor", f"{pf:.2f}" if pf != float("inf") else "∞")
 
-    # Cohort breakdowns (respects current filters; also lets user compare Exit Reasons & Market/Cap tiers)
+    # Cohort breakdowns (respects current filters; includes Cap Bucket & Dollar Volume Bucket)
     st.subheader("Performance Breakdown")
     bd_view = st.radio(
         "Breakdown Dimension",
-        ["Strategy × Rank × Trigger", "Strategy × Market × Cap Tier", "Strategy × Exit Reason"],
+        [
+            "Strategy × Rank × Trigger",
+            "Strategy × Market Cap Bucket",
+            "Strategy × 20d Dollar Volume",
+            "Strategy × Market × Cap Tier",
+            "Strategy × Exit Reason",
+        ],
         horizontal=True,
         label_visibility="collapsed",
         key="aa_breakdown",
     )
     if bd_view == "Strategy × Rank × Trigger":
         st.dataframe(_build_cohort_table(df, ["strategy_id", "rank", "trigger_type"]), use_container_width=True, hide_index=True)
+    elif bd_view == "Strategy × Market Cap Bucket":
+        st.dataframe(_build_cohort_table(df, ["strategy_id", "cap_bucket"]), use_container_width=True, hide_index=True)
+    elif bd_view == "Strategy × 20d Dollar Volume":
+        st.dataframe(_build_cohort_table(df, ["strategy_id", "dvol_bucket"]), use_container_width=True, hide_index=True)
     elif bd_view == "Strategy × Market × Cap Tier":
         st.dataframe(_build_cohort_table(df, ["strategy_id", "market", "market_cap_tier"]), use_container_width=True, hide_index=True)
     else:

@@ -22,7 +22,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent / "sample_data"
 
 SYNTHETIC_SPECS = [
     # (ticker, list_name, exchange, name, isin, currency, market_cap, float_shares, short_pct, base_price, base_vol, pattern)
-    ("MEME", "US", "Nasdaq", "Meme Squeeze Corp", "", "USD", 450_000_000, 18_000_000, 0.24, 12.0, 400_000, "squeeze_breakout"),
+    ("MEME", "US", "Nasdaq", "Meme Squeeze Corp", "", "USD", 450_000_000, 18_000_000, 0.24, 12.0, 550_000, "squeeze_breakout"),
     ("PUMP", "US", "Nasdaq", "Rocket Pullback Inc", "", "USD", 180_000_000, 12_000_000, 0.19, 6.5, 500_000, "post_surge_pullback"),
     ("SQUE", "US", "NYSE", "Tight Coil Holdings", "", "USD", 1_400_000_000, 45_000_000, 0.14, 22.0, 350_000, "squeeze_only"),
     ("MIDC", "US", "NYSE", "Steady MidCap Co", "", "USD", 6_500_000_000, 150_000_000, 0.04, 48.0, 900_000, "uptrend"),

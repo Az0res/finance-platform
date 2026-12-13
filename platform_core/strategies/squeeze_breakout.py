@@ -34,7 +34,7 @@ def _to_datetime(val: Any) -> datetime:
 
 class SqueezeAccumulationBreakout(BaseStrategy):
     strategy_id = "squeeze_accumulation_breakout"
-    version = "1.2.0"
+    version = "1.2.1"
     trigger_type = "breakout"
     setup_validity_days = 5
 
@@ -46,6 +46,18 @@ class SqueezeAccumulationBreakout(BaseStrategy):
     ) -> SetupCandidate | None:
         if len(ind_df) < 60:
             return None
+
+        # US empirical liquidity & cap filter: US squeeze breakouts outperform with >= 300M cap
+        # and >= $5M/day median dollar volume (EU markets keep standard Stage 1 floors).
+        market = str(meta.get("market") or "")
+        if market == "US":
+            mc = meta.get("market_cap")
+            if mc is not None and pd.notna(mc) and 0 < float(mc) < 300_000_000:
+                return None
+            if "dollar_volume" in ind_df.columns:
+                med_dvol = float(ind_df["dollar_volume"].tail(20).median())
+                if pd.notna(med_dvol) and med_dvol < 5_000_000:
+                    return None
 
         last = ind_df.iloc[-1]
         recent_5 = ind_df.iloc[-5:]

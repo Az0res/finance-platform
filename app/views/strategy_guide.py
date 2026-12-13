@@ -50,11 +50,12 @@ workflow into two strict stages:
         col1, col2 = st.columns(2)
         with col1:
             with st.container(border=True):
-                st.markdown("### 1. `squeeze_accumulation_breakout` (v1.2)")
+                st.markdown("### 1. `squeeze_accumulation_breakout` (v1.2.1)")
                 st.markdown("**Trigger Type:** `BREAKOUT` · **Validity Window:** ~5 trading days")
                 st.markdown(
                     """
 **Stage 2 (Latent Setup):**
+- **US Liquidity & Cap Guard:** For US tickers, requires `market cap >= 300M` and 20-day median dollar volume `>= 5M/day` (EU markets keep standard Stage 1 floors).
 - **Bollinger Bandwidth Squeeze:** 60-day bandwidth percentile in the bottom `22%` (tight volatility compression).
 - **Accumulation Footprint:** Recent up-day `RVOL >= 2.2x` (or 10-day Up/Down volume ratio `>= 1.65`) without an already-extended blow-off bar.
 - **Constructive Ichimoku Context:** Price inside or above the Ichimoku Cloud and holding near/above Kijun-sen.
@@ -74,7 +75,7 @@ Volatility is mean-reverting: unusually tight ranges ("Bollinger Squeezes") freq
 
         with col2:
             with st.container(border=True):
-                st.markdown("### 2. `post_surge_pullback` (v1.2)")
+                st.markdown("### 2. `post_surge_pullback` (v1.2.1)")
                 st.markdown("**Trigger Type:** `PULLBACK` · **Validity Window:** ~4 trading days")
                 st.markdown(
                     """
@@ -84,8 +85,8 @@ Volatility is mean-reverting: unusually tight ranges ("Bollinger Squeezes") freq
 - **Structure Intact:** Price remains above `surge_low` and not trapped below both the Ichimoku Cloud and Kijun-sen.
 
 **Stage 3 (Pullback Trigger):**
-- Controlled retracement (`>= 3%` off peak) on lighter volume into dynamic support (`EMA 10`, `Tenkan-sen`, `Kijun-sen`, `BB mid`, or a `25%–70%` flag retracement), with bounce entry within `15%` of `surge_low`.
-- **Bounce Confirmation:** Bullish bar closing in the upper half (`close > open` and `close > prior close`) with renewed volume (`RVOL >= 1.5x`).
+- Controlled retracement (`>= 3%` off peak) on lighter volume into dynamic support (`EMA 10`, `Tenkan-sen`, `Kijun-sen`, `BB mid`, or a `25%–70%` flag retracement).
+- **Bounce Confirmation:** Bullish bar closing in the upper half (`close > open` and `close > prior close`) with renewed volume (`RVOL >= 1.5x`). No artificial upper cap on bounce size so strong runners aren't filtered out.
 
 **Why it's useful:**
 Chasing the first vertical meme/momentum spike exposes you to brutal immediate drawdowns. Waiting for a lower-volume pullback and confirmed bounce lets you enter the *second wave* with a clear, tight invalidation level (`surge_low`) and much better reward-to-risk.
