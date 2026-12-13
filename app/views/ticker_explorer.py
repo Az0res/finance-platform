@@ -131,11 +131,12 @@ def render(cfg: AppConfig) -> None:
         return
 
     sub = sub.reset_index(drop=True)
-    sub["market_cap_fmt"] = sub["market_cap"].map(format_market_cap)
-    sub["short_pct_display"] = sub["short_percent_of_float"].map(
-        lambda v: round(float(v) * 100.0, 1) if pd.notna(v) else None
-    )
-    sub["yahoo_url"] = sub["ticker"].map(yahoo_finance_url)
+    if "market_cap_fmt" not in sub.columns:
+        sub["market_cap_fmt"] = sub["market_cap"].map(format_market_cap)
+    if "short_pct_display" not in sub.columns:
+        sub["short_pct_display"] = (sub["short_percent_of_float"] * 100.0).round(1)
+    if "yahoo_url" not in sub.columns:
+        sub["yahoo_url"] = sub["ticker"].map(yahoo_finance_url)
 
     display_cols = [
         "ticker",
@@ -185,6 +186,7 @@ def render(cfg: AppConfig) -> None:
     # Compact action bar for explicit detail inspect + Yahoo Finance link
     bar1, bar2, bar3, bar4 = st.columns([2.2, 1.3, 1.4, 1.4])
     tickers_list = sub["ticker"].tolist()
+    name_map = dict(zip(tickers_list, sub["name"].tolist()))
     current_pick = st.session_state.get("explorer_detail_ticker")
     pick_idx = tickers_list.index(current_pick) if current_pick in tickers_list else 0
     picked = bar1.selectbox(
@@ -192,7 +194,7 @@ def render(cfg: AppConfig) -> None:
         options=tickers_list,
         index=pick_idx,
         label_visibility="collapsed",
-        format_func=lambda t: f"{t} — {sub.loc[sub['ticker']==t, 'name'].iloc[0]}",
+        format_func=lambda t: f"{t} — {name_map.get(t, t)}",
     )
     if bar2.button("🔍 Inspect Details", type="primary"):
         st.session_state["explorer_detail_ticker"] = picked

@@ -126,16 +126,26 @@ def load_after_action_reports(cfg: AppConfig) -> pd.DataFrame:
     return _cached_after_action_reports(str(cfg.paths.duckdb_path), _db_stamp(cfg)).copy()
 
 
-def load_active_setups(cfg: AppConfig) -> pd.DataFrame:
-    ensure_ready(cfg)
-    with connect_db(cfg.paths.duckdb_path, read_only=True) as conn:
+@_cache_data(ttl=300, show_spinner=False)
+def _cached_active_setups(db_path_str: str, meta_path_str: str, _stamp: tuple) -> pd.DataFrame:
+    with connect_db(Path(db_path_str), read_only=True) as conn:
         df = conn.execute(
             "SELECT * FROM setup_candidates WHERE status = 'active' ORDER BY detected_at DESC"
         ).df()
-    if df.empty or not cfg.paths.meta_parquet.is_file():
+    meta_p = Path(meta_path_str)
+    if df.empty or not meta_p.is_file():
         return df
-    meta = load_ticker_meta(cfg)[["ticker", "name", "market", "market_cap_tier", "short_percent_of_float"]]
+    meta = pd.read_parquet(meta_p)[["ticker", "name", "market", "market_cap_tier", "short_percent_of_float"]]
     return df.merge(meta, on="ticker", how="left")
+
+
+def load_active_setups(cfg: AppConfig) -> pd.DataFrame:
+    ensure_ready(cfg)
+    return _cached_active_setups(
+        str(cfg.paths.duckdb_path),
+        str(cfg.paths.meta_parquet),
+        _db_stamp(cfg),
+    ).copy()
 
 
 def load_sentiment_history(cfg: AppConfig, ticker: str | None = None) -> pd.DataFrame:
@@ -212,7 +222,24 @@ def _cached_ticker_table(meta_path_str: str, daily_glob: str, _stamp: tuple) -> 
     ORDER BY m.ticker
     """
     with duckdb.connect(":memory:") as conn:
-        return conn.execute(sql).df()
+        df = conn.execute(sql).df()
+    if not df.empty:
+        from urllib.parse import quote
+
+        def _fmt_mc(v):
+            if v is None or v != v:
+                return "n/a"
+            f = float(v)
+            if f >= 1e9:
+                return f"{f / 1e9:.2f}B"
+            if f >= 1e6:
+                return f"{f / 1e6:.0f}M"
+            return f"{f:,.0f}"
+
+        df["market_cap_fmt"] = df["market_cap"].map(_fmt_mc)
+        df["short_pct_display"] = (df["short_percent_of_float"] * 100.0).round(1)
+        df["yahoo_url"] = [f"https://finance.yahoo.com/quote/{quote(str(t), safe='')}" for t in df["ticker"]]
+    return df
 
 
 def load_ticker_table(cfg: AppConfig) -> pd.DataFrame:
